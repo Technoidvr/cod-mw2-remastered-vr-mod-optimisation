@@ -28,6 +28,7 @@
 #include "debug_options.hpp"
 #include "engine_stereo_view.hpp"
 #include "engine_view_probe.hpp"
+#include "head_pose_bridge.hpp"
 #include "game/game.hpp"
 #include "native_render_session.hpp"
 #include "native_stereo_source.hpp"
@@ -1213,7 +1214,12 @@ namespace vr::engine_stereo_renderer
 				frontend.frontend, record, index, native_render_contract::expected_world_record_type,
 				transaction.token.frontend_frame_id, transaction.token.transaction_id, transaction.stereo_views});
 			timing.finish(transaction.stereo_published);
-			if (transaction.stereo_published) scene_publication_successes.fetch_add(1, std::memory_order_relaxed);
+			if (transaction.stereo_published)
+			{
+				scene_publication_successes.fetch_add(1, std::memory_order_relaxed);
+				engine_stereo_bridge::note_scene_published(transaction.stereo_views.eyes[0].pair_id);
+				head_pose_bridge::promote_deferred_tracking_pose();
+			}
 			else {reject_view(transaction, view_rejection::binding_publication); fail();}
 		}
 

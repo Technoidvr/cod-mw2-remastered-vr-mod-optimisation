@@ -41,6 +41,7 @@ namespace vr::engine_stereo_bridge
 			std::array<eye_projection, 2> projections{};
 		} next_family;
 		bool published_taken{};
+		bool published_scene_bound{};
 		std::uint64_t deferred_families{}, promoted_families{};
 		std::uint32_t published_eye_mask{};
 		std::uint64_t stereo_frames{};
@@ -78,6 +79,7 @@ namespace vr::engine_stereo_bridge
 			views_available = false;
 			eye_projections = {};
 			published_eye_mask = 0;
+			published_scene_bound = false;
 			pending_capture = {};
 			pair_targets = {};
 			pair_target_id = 0;
@@ -185,6 +187,7 @@ namespace vr::engine_stereo_bridge
 		eye_projections = projections;
 		published_frame_id = frame_id;
 		published_eye_mask = 0;
+		published_scene_bound = false;
 		views_available = true;
 		published_publication = ++view_publications;
 		published_taken = false;
@@ -218,6 +221,7 @@ namespace vr::engine_stereo_bridge
 			published_frame_id = next_family.frame_id;
 			published_publication = next_family.publication;
 			published_eye_mask = 0;
+			published_scene_bound = false;
 			views_available = true;
 			published_taken = false;
 			next_family = {};
@@ -231,6 +235,7 @@ namespace vr::engine_stereo_bridge
 		invalidate_views_locked();
 		next_family = {};
 		published_taken = false;
+		published_scene_bound = false;
 	}
 
 	void invalidate_views_for(const std::uint64_t frame_id) noexcept
@@ -242,6 +247,7 @@ namespace vr::engine_stereo_bridge
 		{
 			invalidate_views_locked();
 			published_taken = false;
+			published_scene_bound = false;
 			promote_next_locked();
 		}
 	}
@@ -253,11 +259,36 @@ namespace vr::engine_stereo_bridge
 		if (published_taken && next_family.valid &&
 			(published_eye_mask == 0 || published_eye_mask == 0x3u))
 			promote_next_locked();
-		if (published_taken && !next_family.valid && published_eye_mask == 0x3u)
+		if (published_taken && !next_family.valid &&
+			(published_eye_mask == 0x3u || published_scene_bound))
 			return false;
 		if (!snapshot_render_configs_locked(output)) return false;
 		published_taken = true;
 		return true;
+	}
+
+	bool has_untaken_published_family() noexcept
+	{
+		const std::lock_guard lock(state_mutex);
+		return target_matched && enabled && views_available && published_frame_id != 0 && !published_taken;
+	}
+
+	void note_scene_published(const std::uint64_t frame_id) noexcept
+	{
+		const std::lock_guard lock(state_mutex);
+		if (views_available && frame_id != 0 && frame_id == published_frame_id)
+		{
+			published_scene_bound = true;
+		}
+	}
+
+	void note_native_eye_completed(const std::uint64_t frame_id, const std::uint32_t output_eye) noexcept
+	{
+		const std::lock_guard lock(state_mutex);
+		if (views_available && frame_id != 0 && frame_id == published_frame_id && output_eye < 2)
+		{
+			published_eye_mask |= 1u << output_eye;
+		}
 	}
 
 	std::array<std::uint64_t, 2> family_queue_counters() noexcept
@@ -282,6 +313,7 @@ namespace vr::engine_stereo_bridge
 		published_publication = 0;
 		next_family = {};
 		published_taken = false;
+		published_scene_bound = false;
 		published_frame_id = 0;
 		published_eye_mask = 0;
 		stereo_frames = 0;

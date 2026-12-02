@@ -171,6 +171,7 @@ namespace vr::openxr
 			bool sdk_frame_open{}, views_valid{}, native_pair_admitted{}, ui_only{}, menu_layers_ready{}, waited{};
 			std::array<bool, 2> eyes_rendered{};
 			unsigned pending_presents{};
+			std::uint64_t pending_since_tick_ms{};
 			std::uint64_t pair{};
 			XrFrameState state{};
 			std::array<XrView, 2> views{};
@@ -343,36 +344,46 @@ namespace vr::openxr
 		}
 		void on_present_post(const d3d11::present_event& event, HRESULT result)
 		{
-			const wait_timing::scoped_lock lock(mutex_, wait_timing::site::xr_post);
-			++status_.present_owner_post_count;
-			const auto match = present_transaction::validate(present_, event, GetCurrentThreadId(), result);
-			present_ = {};
-			status_.present_owner_transaction_active = false;
-			status_.present_owner_transaction_thread_id = 0;
-			status_.present_owner_last_post_hresult = result;
+			bool throttle_unpaced_wait = false;
+			{
+				const wait_timing::scoped_lock lock(mutex_, wait_timing::site::xr_post);
+				++status_.present_owner_post_count;
+				const auto match = present_transaction::validate(present_, event, GetCurrentThreadId(), result);
+				present_ = {};
+				status_.present_owner_transaction_active = false;
+				status_.present_owner_transaction_thread_id = 0;
+				status_.present_owner_last_post_hresult = result;
 				if (match != present_transaction::validation::matched || d3d11::is_inside_present_gpu_scope())
 				{
 					inputs_.invalidate(controller_input::input_reason::present_mismatch,XR_ERROR_CALL_ORDER_INVALID);
-				head_pose_bridge::invalidate_pose();
-				engine_stereo_bridge::invalidate_views();
-				fail(
-				    runtime_state::fatal_for_vr, "OpenXR Present-post mismatch", XR_ERROR_CALL_ORDER_INVALID);
+					head_pose_bridge::invalidate_pose();
+					engine_stereo_bridge::invalidate_views();
+					fail(
+					    runtime_state::fatal_for_vr, "OpenXR Present-post mismatch", XR_ERROR_CALL_ORDER_INVALID);
+					publish_status_locked();
+					return;
+				}
+				status_.direct_present_owner_contract_valid = true;
+				status_.present_owner_last_completed_frame = event.frame_index;
+				if (status_.desired_enabled && status_.applied_enabled && !status_.reinitialize_pending &&
+				    status_.state != runtime_state::fatal_for_vr && poll_events() && session_running_)
+				{
+					if (!prediction_.sdk_frame_open && queued_.waited)
+						(void)promote_queued();
+					if (!prediction_.sdk_frame_open)
+						(void)begin_prediction(event.frame_index);
+					else if (!queued_.waited && !prediction_.ui_only && status_.requested_scene_mode == scene_mode::engine_stereo)
+						(void)queue_prediction(event.frame_index);
+					else if (prediction_.sdk_frame_open && queued_.waited && prediction_.pending_presents > 0)
+						throttle_unpaced_wait = true;
+				}
 				publish_status_locked();
-				return;
 			}
-			status_.direct_present_owner_contract_valid = true;
-			status_.present_owner_last_completed_frame = event.frame_index;
-			if (status_.desired_enabled && status_.applied_enabled && !status_.reinitialize_pending &&
-			    status_.state != runtime_state::fatal_for_vr && poll_events() && session_running_)
+			if (throttle_unpaced_wait)
 			{
-				if (!prediction_.sdk_frame_open && queued_.waited)
-					(void)promote_queued();
-				if (!prediction_.sdk_frame_open)
-					(void)begin_prediction(event.frame_index);
-				else if (!queued_.waited && !prediction_.ui_only && status_.requested_scene_mode == scene_mode::engine_stereo)
-					(void)queue_prediction(event.frame_index);
+				// Yield briefly outside mutex_ when desktop SyncInterval=0 spins while both OpenXR predictions are in flight.
+				Sleep(1);
 			}
-			publish_status_locked();
 		}
 		// CPU/WARP fixture entry: never substitutes a virtual Present for H2 stereo.
 		void on_present(const d3d11::device_snapshot& graphics, std::uint64_t frame)
@@ -1115,6 +1126,7 @@ namespace vr::openxr
 			native_menu::set_requested(false);
 			pause_dim_ = 0;
 			head_pose_bridge::invalidate_pose();
+			head_pose_bridge::clear_deferred_tracking_pose();
 			if (prediction_.sdk_frame_open)
 			{
 				prediction_.menu_layers_ready = false;
@@ -1413,11 +1425,13 @@ namespace vr::openxr
 			queued_ = {};
 			prediction_.waited = false;
 			prediction_.sdk_frame_open = true;
+			head_pose_bridge::promote_deferred_tracking_pose();
 			return true;
 		}
 		// Teardown/session stop only: the waited frame is never begun.
 		void discard_queued()
 		{
+			head_pose_bridge::clear_deferred_tracking_pose();
 			if (queued_.native_pair_admitted)
 			{
 				std::swap(prediction_, queued_);
@@ -1707,9 +1721,17 @@ namespace vr::openxr
 				                                       eye_poses[1].position_meters), .5f),
 				    pose_filter::rotation(pose_filter::slerp(eye_rotations[0], eye_rotations[1], .5f))};
 			}
-			head_pose_bridge::publish_tracking_pose(
-			    prediction_.head, pair, std::chrono::steady_clock::now(),
-			    head_reference_policy(session_state_, state.viewStateFlags, head.locationFlags));
+			const auto pose_policy = head_reference_policy(session_state_, state.viewStateFlags, head.locationFlags);
+			const auto sampled_at = std::chrono::steady_clock::now();
+			if (queued && engine_stereo_bridge::has_untaken_published_family())
+			{
+				// Stage the queued pose so an in-flight older family keeps its matching camera pose.
+				head_pose_bridge::stage_deferred_tracking_pose(prediction_.head, pair, sampled_at, pose_policy);
+			}
+			else
+			{
+				head_pose_bridge::publish_tracking_pose(prediction_.head, pair, sampled_at, pose_policy);
+			}
 			std::string operation;
 			XrResult input_result{};
 			if (!inputs_.sample(dispatch_,
@@ -1973,7 +1995,14 @@ namespace vr::openxr
 				{
 					status_.last_compositor_error =
 					    "waiting for the exact predicted native OpenXR stereo pair";
-					if (++prediction_.pending_presents >= 4)
+					const auto now_tick = GetTickCount64();
+					if (prediction_.pending_presents == 0)
+					{
+						prediction_.pending_since_tick_ms = now_tick;
+					}
+					if (++prediction_.pending_presents >= 4 &&
+					    now_tick >= prediction_.pending_since_tick_ms &&
+					    now_tick - prediction_.pending_since_tick_ms >= 50)
 						return finish_prediction(world_submission::omit);
 					return true;
 				}

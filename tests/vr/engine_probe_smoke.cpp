@@ -737,6 +737,54 @@ namespace
 			"publication after a frontend take stole its claimed stereo snapshot");
 	}
 
+	void expect_deferred_pose_and_scene_bound_guard()
+	{
+		using namespace vr::engine_stereo_bridge;
+		configure_bridge();
+		const std::array<eye_projection, 2> optics{{{-1, 1, -1, 1}, {-1, 1, -1, 1}}};
+		vr::tests::require(!has_untaken_published_family(), "empty bridge reported an untaken family");
+		vr::tests::require(publish_view_family(101, {-.032f, 0, 0}, {.032f, 0, 0}, optics),
+			"initial family publication failed");
+		vr::tests::require(has_untaken_published_family(), "published family was not reported as untaken");
+
+		std::array<render_config, 2> eyes;
+		vr::tests::require(take_view_family_for_frontend(eyes) && eyes[0].pair_id == 101,
+			"frontend failed to take initial family");
+		vr::tests::require(!has_untaken_published_family(), "taken family still reported untaken");
+		note_scene_published(101);
+		vr::tests::require(!take_view_family_for_frontend(eyes),
+			"scene-bound family without queued successor was re-issued to frontend");
+
+		vr::tests::require(publish_view_family(102, {-.032f, 0, 0}, {.032f, 0, 0}, optics),
+			"successor family publication failed");
+		vr::tests::require(take_view_family_for_frontend(eyes) && eyes[0].pair_id == 102,
+			"queued successor family was not promoted after scene-bound older family");
+
+		// Verify deferred head pose does not overwrite the active pose before promotion
+		// and preserves camera_was_applied() when promoted after apply_camera.
+		vr::head_pose_bridge::reset();
+		vr::head_pose_bridge::configure_target(true);
+		vr::head_pose_bridge::set_enabled(true);
+		vr::head_pose_bridge::set_world_scale(40.0f);
+		constexpr vr::head_pose_bridge::matrix3 identity{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+		vr::head_pose_bridge::publish_tracking_pose({{0.0f, 1.7f, 0.0f}, identity}, 1);
+		vr::head_pose_bridge::stage_deferred_tracking_pose({{0.5f, 1.7f, 0.0f}, identity}, 2);
+		vr::tests::require(std::abs(vr::head_pose_bridge::get_status().local_position_units[1]) < 0.001f,
+			"staged deferred pose overwrote the active head pose early");
+
+		float origin[3]{10.0f, 20.0f, 30.0f};
+		float axis[3][3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+		vr::tests::require(vr::head_pose_bridge::apply_camera(origin, axis) &&
+			vr::head_pose_bridge::camera_was_applied(),
+			"apply_camera failed before deferred pose promotion");
+		vr::head_pose_bridge::promote_deferred_tracking_pose();
+		vr::tests::require(vr::head_pose_bridge::camera_was_applied(),
+			"promote_deferred_tracking_pose cleared camera_was_applied for the in-flight frame");
+		vr::tests::require(std::abs(vr::head_pose_bridge::get_status().local_position_units[1] - (-20.0f)) < 0.01f,
+			"promoted deferred pose did not update head position");
+		vr::head_pose_bridge::reset();
+	}
+
 	void expect_render_target_observation_contract()
 	{
 		using namespace vr::engine_stereo_bridge;
@@ -2192,6 +2240,7 @@ int main()
 		expect_explicit_eye_render_config_and_counters();
 		expect_same_frame_view_family_contract();
 		expect_oldest_view_family_is_taken_first();
+		expect_deferred_pose_and_scene_bound_guard();
 		expect_render_target_observation_contract();
 		expect_record_local_asymmetric_eye_slots();
 		expect_general_projection_ranges();

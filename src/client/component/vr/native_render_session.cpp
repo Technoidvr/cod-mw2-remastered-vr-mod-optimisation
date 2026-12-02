@@ -4,6 +4,7 @@
 
 #include "native_render_session.hpp"
 #include "diagnostics.hpp"
+#include "engine_stereo_bridge.hpp"
 #include "engine_stereo_gpu_timing.hpp"
 #include "native_conversion_command_list.hpp"
 #include "native_display_contract.hpp"
@@ -716,40 +717,50 @@ float4 main(float4 position : SV_Position) : SV_Target
 	bool session::complete_rendered_eye(const std::uint64_t pair_id,
 		const std::uint32_t eye, ID3D11Texture2D* const texture) noexcept
 	{
-		const std::lock_guard lock(mutex_);
-		if (pair_id == 0 || eye >= 2 || texture == nullptr)
+		bool completed = false;
 		{
-			if (pair_id != 0) failed_pair_id_ = pair_id;
-			++status_.pair_rejections;
-			return false;
-		}
-		for (auto& pair : pairs_)
-		{
-			const auto eye_bit = 1u << eye;
-			if (pair.pair_id != pair_id) continue;
-			const bool valid = pair.state == pair_state::rendering &&
-				(pair.active_eye_mask & eye_bit) != 0 &&
-				(pair.completed_eye_mask & eye_bit) == 0 &&
-				pair.eyes[eye].color.Get() == texture;
-			if (!valid)
+			const std::lock_guard lock(mutex_);
+			if (pair_id == 0 || eye >= 2 || texture == nullptr)
+			{
+				if (pair_id != 0) failed_pair_id_ = pair_id;
+				++status_.pair_rejections;
+				return false;
+			}
+			for (auto& pair : pairs_)
+			{
+				const auto eye_bit = 1u << eye;
+				if (pair.pair_id != pair_id) continue;
+				const bool valid = pair.state == pair_state::rendering &&
+					(pair.active_eye_mask & eye_bit) != 0 &&
+					(pair.completed_eye_mask & eye_bit) == 0 &&
+					pair.eyes[eye].color.Get() == texture;
+				if (!valid)
+				{
+					failed_pair_id_ = pair_id;
+					++status_.pair_rejections;
+					return false;
+				}
+				pair.active_eye_mask &= ~eye_bit;
+				pair.completed_eye_mask |= eye_bit;
+				if (pair.completed_eye_mask == 0x3)
+				{
+					pair.state = pair_state::published;
+					pair.preview_pair_id = pair_id;
+					pair.preview_owner_thread = GetCurrentThreadId();
+				}
+				completed = true;
+				break;
+			}
+			if (!completed)
 			{
 				failed_pair_id_ = pair_id;
 				++status_.pair_rejections;
 				return false;
 			}
-			pair.active_eye_mask &= ~eye_bit;
-			pair.completed_eye_mask |= eye_bit;
-			if (pair.completed_eye_mask == 0x3)
-			{
-				pair.state = pair_state::published;
-				pair.preview_pair_id = pair_id;
-				pair.preview_owner_thread = GetCurrentThreadId();
-			}
-			return true;
 		}
-		failed_pair_id_ = pair_id;
-		++status_.pair_rejections;
-		return false;
+		// Notify the bridge outside session::mutex_ to preserve lock ordering.
+		engine_stereo_bridge::note_native_eye_completed(pair_id, eye);
+		return true;
 	}
 
 	const char* to_string(const copy_failure value) noexcept
@@ -784,8 +795,9 @@ float4 main(float4 position : SV_Position) : SV_Target
 			pair_id, (static_cast<std::uint64_t>(eye) << 56) |
 				(reinterpret_cast<std::uintptr_t>(source) & 0x00FFFFFFFFFFFFFFull));
 		const wait_timing::context_scope timing_context({wait_timing::identity::stereo_pair, pair_id, 0, eye});
-		const auto lock_started = std::chrono::steady_clock::now();
-		const wait_timing::scoped_lock lock(mutex_, wait_timing::site::native_copy);
+		{
+			const auto lock_started = std::chrono::steady_clock::now();
+			const wait_timing::scoped_lock lock(mutex_, wait_timing::site::native_copy);
 		record_timing(status_.copy_lock_wait_samples, status_.copy_lock_wait_last_us,
 			status_.copy_lock_wait_max_us, status_.copy_lock_wait_total_us, eye,
 			elapsed_us(lock_started));
@@ -1076,16 +1088,19 @@ float4 main(float4 position : SV_Position) : SV_Target
 			pair_id, eye);
 		selected->active_eye_mask = 0;
 		selected->completed_eye_mask |= eye_bit;
-		if (selected->completed_eye_mask == 0x3)
-		{
-			selected->state = pair_state::published;
-			selected->preview_pair_id = pair_id;
-			selected->preview_owner_thread = GetCurrentThreadId();
-			// One pose family admits exactly one H2 stereo producer. Retire its
-			// admission before another frontend publication can occupy a ring slot;
-			// an OpenXR queued family stays admitted.
-			stop_expecting_locked(pair_id);
+			if (selected->completed_eye_mask == 0x3)
+			{
+				selected->state = pair_state::published;
+				selected->preview_pair_id = pair_id;
+				selected->preview_owner_thread = GetCurrentThreadId();
+				// One pose family admits exactly one H2 stereo producer. Retire its
+				// admission before another frontend publication can occupy a ring slot;
+				// an OpenXR queued family stays admitted.
+				stop_expecting_locked(pair_id);
+			}
 		}
+		// Notify the bridge outside session::mutex_ to preserve lock ordering.
+		engine_stereo_bridge::note_native_eye_completed(pair_id, eye);
 		return true;
 	}
 

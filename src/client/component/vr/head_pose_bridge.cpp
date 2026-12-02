@@ -31,6 +31,15 @@ namespace vr::head_pose_bridge
 		bool pose_available{};
 		bool recenter_pending{true};
 		bool camera_applied{};
+		struct deferred_tracking_sample
+		{
+			bool valid{};
+			tracking_pose pose{};
+			std::uint64_t sample_id{};
+			std::chrono::steady_clock::time_point sampled_at{};
+			reference_policy reference{reference_policy::allow_recenter};
+		};
+		deferred_tracking_sample deferred_pose{};
 		float world_scale{default_world_scale};
 		tracking_pose reference_pose{};
 		spatial_frame camera_frame{};
@@ -296,6 +305,7 @@ namespace vr::head_pose_bridge
 			camera_frame_available = false;
 			pose_available = false;
 			camera_applied = false;
+			deferred_pose = {};
 			local_position_units = {};
 			has_last_ordinary_origin = false;
 			last_ordinary_origin = {};
@@ -304,6 +314,86 @@ namespace vr::head_pose_bridge
 			roomscale_follow_stick_active = false;
 			local_orientation = identity_matrix;
 			local_roll_degrees = 0.0f;
+		}
+		void publish_tracking_pose_locked(const tracking_pose& pose, const std::uint64_t sample_id,
+			const std::chrono::steady_clock::time_point sampled_at, const reference_policy reference) noexcept
+		{
+			const bool valid = finite_vector(pose.position_meters) && valid_rotation(pose.orientation);
+			if (!valid)
+			{
+				++invalid_pose_count;
+				invalidate_locked();
+				return;
+			}
+			if (!target_matched || !enabled)
+			{
+				return;
+			}
+
+			if (recenter_pending && reference == reference_policy::retain_reference)
+			{
+				invalidate_locked();
+				return;
+			}
+			++pose_publications;
+			const auto absolute_orientation = h2_orientation(pose.orientation);
+			if (!absolute_angles.update(absolute_orientation)) return;
+			current_absolute_pitch_degrees = pitch_degrees(absolute_orientation);
+			current_absolute_roll_degrees = horizon_roll_degrees(absolute_orientation);
+			// Temporary publication loss does not erase the established origin.
+			if (recenter_pending)
+			{
+				// An upright recovery must not inherit the alternate Euler yaw. Keep
+				// recenter translation aligned with horizontal forward (not fused yaw,
+				// which couples simultaneous pitch/roll). Over-pitch retains its branch.
+				auto reference_heading = absolute_angles.yaw;
+				if (absolute_orientation[2][2] > 0 &&
+					std::hypot(absolute_orientation[0][0], absolute_orientation[0][1]) > .01f)
+					reference_heading = std::atan2(absolute_orientation[0][1], absolute_orientation[0][0]) * 57.29577951308232f;
+				const auto radians = reference_heading * 0.017453292519943295f;
+				const auto c = std::cos(radians), s = std::sin(radians);
+				const matrix3 reference_yaw{{{c, 0, s}, {0, 1, 0}, {-s, 0, c}}};
+				reference_pose = {pose.position_meters, reference_yaw};
+				local_angles = {absolute_angles.pitch, 0, absolute_angles.roll};
+				local_heading = {};
+				reference_absolute_pitch_degrees = current_absolute_pitch_degrees;
+				reference_absolute_roll_degrees = current_absolute_roll_degrees;
+				recenter_pending = false;
+				++recenter_count;
+			}
+
+			const auto now=sampled_at==std::chrono::steady_clock::time_point{}?std::chrono::steady_clock::now():sampled_at;
+			const auto epoch=stabilization::epoch.load();
+			if(epoch!=filter_epoch){head_filter.reset();filter_epoch=epoch;}
+			const float amount=stabilization::gameplay.load()?stabilization::settings().head.amount():0.f;
+			const pose_filter::pose raw{pose.position_meters,pose.orientation};
+			const auto filtered=head_filter.update(raw,sample_id?sample_id:pose_publications,recenter_count,now,amount,pose_filter::head);
+			head_stabilized=std::isfinite(amount) && amount>0;
+			tracking_correction=head_stabilized?pose_filter::correction(raw,filtered):pose_filter::pose{};
+			const auto& effective_position=head_stabilized?filtered.position:pose.position_meters;
+			const auto& effective_orientation=head_stabilized?filtered.orientation:pose.orientation;
+			const auto inverse_reference = transpose(reference_pose.orientation);
+			const vector3 tracking_delta{
+				effective_position[0] - reference_pose.position_meters[0],
+				effective_position[1] - reference_pose.position_meters[1],
+				effective_position[2] - reference_pose.position_meters[2],
+			};
+			const auto reference_local_delta = multiply(inverse_reference, tracking_delta);
+			local_position_units = tracking_to_h2(reference_local_delta);
+			for (auto& element : local_position_units)
+			{
+				element *= world_scale;
+			}
+			local_orientation = h2_orientation(multiply(inverse_reference, effective_orientation));
+			(void)local_angles.update(local_orientation);
+			(void)local_heading.update(local_orientation);
+			local_roll_degrees = horizon_roll_degrees(local_orientation);
+			update_peak(local_roll_degrees, max_abs_local_roll_degrees);
+			update_range(local_roll_degrees, min_local_roll_degrees,
+				max_local_roll_degrees);
+			pose_available = true;
+			pose_sampled_at = now;
+			camera_applied = false;
 		}
 	}
 
@@ -349,83 +439,41 @@ namespace vr::head_pose_bridge
 	void publish_tracking_pose(const tracking_pose& pose, const std::uint64_t sample_id,
 		const std::chrono::steady_clock::time_point sampled_at, const reference_policy reference) noexcept
 	{
-		const bool valid = finite_vector(pose.position_meters) && valid_rotation(pose.orientation);
 		const std::lock_guard lock(state_mutex);
-		if (!valid)
-		{
-			++invalid_pose_count;
-			invalidate_locked();
-			return;
-		}
+		deferred_pose = {};
+		publish_tracking_pose_locked(pose, sample_id, sampled_at, reference);
+	}
+
+	void stage_deferred_tracking_pose(const tracking_pose& pose, const std::uint64_t sample_id,
+		const std::chrono::steady_clock::time_point sampled_at, const reference_policy reference) noexcept
+	{
+		const std::lock_guard lock(state_mutex);
 		if (!target_matched || !enabled)
 		{
 			return;
 		}
+		deferred_pose = {true, pose, sample_id, sampled_at, reference};
+	}
 
-		if (recenter_pending && reference == reference_policy::retain_reference)
+	void promote_deferred_tracking_pose() noexcept
+	{
+		const std::lock_guard lock(state_mutex);
+		if (!deferred_pose.valid)
 		{
-			invalidate_locked();
 			return;
 		}
-		++pose_publications;
-		const auto absolute_orientation = h2_orientation(pose.orientation);
-		if (!absolute_angles.update(absolute_orientation)) return;
-		current_absolute_pitch_degrees = pitch_degrees(absolute_orientation);
-		current_absolute_roll_degrees = horizon_roll_degrees(absolute_orientation);
-		// Temporary publication loss does not erase the established origin.
-		if (recenter_pending)
-		{
-			// An upright recovery must not inherit the alternate Euler yaw. Keep
-			// recenter translation aligned with horizontal forward (not fused yaw,
-			// which couples simultaneous pitch/roll). Over-pitch retains its branch.
-			auto reference_heading = absolute_angles.yaw;
-			if (absolute_orientation[2][2] > 0 &&
-				std::hypot(absolute_orientation[0][0], absolute_orientation[0][1]) > .01f)
-				reference_heading = std::atan2(absolute_orientation[0][1], absolute_orientation[0][0]) * 57.29577951308232f;
-			const auto radians = reference_heading * 0.017453292519943295f;
-			const auto c = std::cos(radians), s = std::sin(radians);
-			const matrix3 reference_yaw{{{c, 0, s}, {0, 1, 0}, {-s, 0, c}}};
-			reference_pose = {pose.position_meters, reference_yaw};
-			local_angles = {absolute_angles.pitch, 0, absolute_angles.roll};
-			local_heading = {};
-			reference_absolute_pitch_degrees = current_absolute_pitch_degrees;
-			reference_absolute_roll_degrees = current_absolute_roll_degrees;
-			recenter_pending = false;
-			++recenter_count;
-		}
+		const auto pending = deferred_pose;
+		deferred_pose = {};
+		// Preserve camera_applied for the scene frame that already ran apply_camera.
+		const bool preserve_camera_applied = camera_applied;
+		publish_tracking_pose_locked(pending.pose, pending.sample_id, pending.sampled_at, pending.reference);
+		camera_applied = preserve_camera_applied;
+	}
 
-		const auto now=sampled_at==std::chrono::steady_clock::time_point{}?std::chrono::steady_clock::now():sampled_at;
-		const auto epoch=stabilization::epoch.load();
-		if(epoch!=filter_epoch){head_filter.reset();filter_epoch=epoch;}
-		const float amount=stabilization::gameplay.load()?stabilization::settings().head.amount():0.f;
-		const pose_filter::pose raw{pose.position_meters,pose.orientation};
-		const auto filtered=head_filter.update(raw,sample_id?sample_id:pose_publications,recenter_count,now,amount,pose_filter::head);
-		head_stabilized=std::isfinite(amount) && amount>0;
-		tracking_correction=head_stabilized?pose_filter::correction(raw,filtered):pose_filter::pose{};
-		const auto& effective_position=head_stabilized?filtered.position:pose.position_meters;
-		const auto& effective_orientation=head_stabilized?filtered.orientation:pose.orientation;
-		const auto inverse_reference = transpose(reference_pose.orientation);
-		const vector3 tracking_delta{
-			effective_position[0] - reference_pose.position_meters[0],
-			effective_position[1] - reference_pose.position_meters[1],
-			effective_position[2] - reference_pose.position_meters[2],
-		};
-		const auto reference_local_delta = multiply(inverse_reference, tracking_delta);
-		local_position_units = tracking_to_h2(reference_local_delta);
-		for (auto& element : local_position_units)
-		{
-			element *= world_scale;
-		}
-		local_orientation = h2_orientation(multiply(inverse_reference, effective_orientation));
-		(void)local_angles.update(local_orientation);
-		(void)local_heading.update(local_orientation);
-		local_roll_degrees = horizon_roll_degrees(local_orientation);
-		update_peak(local_roll_degrees, max_abs_local_roll_degrees);
-		update_range(local_roll_degrees, min_local_roll_degrees,
-			max_local_roll_degrees);
-		pose_available = true;
-		pose_sampled_at = now;
-		camera_applied = false;
+	void clear_deferred_tracking_pose() noexcept
+	{
+		const std::lock_guard lock(state_mutex);
+		deferred_pose = {};
 	}
 
 	void request_recenter(bool reset_view) noexcept
@@ -453,6 +501,7 @@ namespace vr::head_pose_bridge
 		camera_applied = false;
 		world_scale = default_world_scale;
 		reference_pose = {};
+		deferred_pose = {};
 		camera_frame_available = false;
 		camera_frame = {};
 		body_estimator.reset();

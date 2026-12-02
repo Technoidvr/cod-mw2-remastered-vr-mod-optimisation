@@ -135,6 +135,9 @@ namespace vr::engine_stereo_bridge
 	// Taking and copying both eye configs is one lock transaction: publication
 	// cannot replace the selected family before the frontend has its snapshot.
 	[[nodiscard]] bool take_view_family_for_frontend(std::array<render_config, 2>& output) noexcept;
+	[[nodiscard]] bool has_untaken_published_family() noexcept;
+	void note_scene_published(std::uint64_t frame_id) noexcept;
+	void note_native_eye_completed(std::uint64_t frame_id, std::uint32_t output_eye) noexcept;
 	[[nodiscard]] std::array<std::uint64_t, 2> family_queue_counters() noexcept; // deferred, promoted
 	void reset() noexcept;
 

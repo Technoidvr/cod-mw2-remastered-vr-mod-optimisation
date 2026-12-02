@@ -275,8 +275,20 @@ namespace vr::engine_stereo_sun_shadow
 		}
 		D3D11_TEXTURE2D_DESC d{};
 		texture->GetDesc(&d);
-		if (d.Width != tile || d.Height != tile * configured ||
-			d.Format != DXGI_FORMAT_R24G8_TYPELESS || d.MipLevels != 1 ||
+		const bool valid_depth_format =
+			d.Format == DXGI_FORMAT_R24G8_TYPELESS ||
+			d.Format == DXGI_FORMAT_D24_UNORM_S8_UINT ||
+			d.Format == DXGI_FORMAT_R32_TYPELESS ||
+			d.Format == DXGI_FORMAT_D32_FLOAT ||
+			d.Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS ||
+			d.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ||
+			d.Format == DXGI_FORMAT_R16_TYPELESS ||
+			d.Format == DXGI_FORMAT_D16_UNORM;
+		const auto required_span = tile * static_cast<unsigned>(active);
+		const bool valid_atlas_extent =
+			(d.Width >= tile && d.Height >= required_span && (d.Width % tile) == 0 && (d.Height % tile) == 0) ||
+			(d.Height >= tile && d.Width >= required_span && (d.Height % tile) == 0 && (d.Width % tile) == 0);
+		if (!valid_depth_format || !valid_atlas_extent || d.MipLevels != 1 ||
 			d.ArraySize != 1 || d.SampleDesc.Count != 1 || d.SampleDesc.Quality ||
 			d.Usage != D3D11_USAGE_DEFAULT ||
 			d.BindFlags != (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) ||
