@@ -33,6 +33,7 @@
 #include "native_stereo_source.hpp"
 #include "native_fullscreen_blur.hpp"
 #include "native_post_aa.hpp"
+#include "render_tuning.hpp"
 
 #include <utils/hook.hpp>
 #include <utils/hook_validation.hpp>
@@ -1008,7 +1009,10 @@ namespace vr::engine_stereo_renderer
 
 			culling_union_attempts.fetch_add(1, std::memory_order_relaxed);
 			engine_stereo_view::culling_union_slot culling{};
-			if (!engine_stereo_view::derive_culling_union(slot, configs, culling,transaction.stereo_views.screen_scope_aspect))
+			const float cull_ref = (transaction.stereo_views.screen_scope_aspect <= 0.0f &&
+				render_tuning::tight_culling.load(std::memory_order_relaxed)) ? 12.0f : 0.0f;
+			if (!engine_stereo_view::derive_culling_union(slot, configs, culling,
+				transaction.stereo_views.screen_scope_aspect, cull_ref))
 			{
 				culling_union_failures.fetch_add(1, std::memory_order_relaxed);
 				return false;

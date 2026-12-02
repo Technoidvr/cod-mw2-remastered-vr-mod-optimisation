@@ -63,6 +63,7 @@ namespace vr::hidden_area_mask
 			std::mutex mutex;
 			std::array<std::atomic<bool>, 2> has_mesh{};
 			std::atomic<std::uint64_t> stamps{};
+			std::atomic<std::uint64_t> device_epoch{1};
 
 			std::array<std::vector<vertex2>, 2> vertices;
 			std::array<std::vector<std::uint32_t>, 2> indices;
@@ -97,6 +98,7 @@ namespace vr::hidden_area_mask
 
 		inline void reset_device_locked(state& s) noexcept
 		{
+			s.device_epoch.fetch_add(1, std::memory_order_release);
 			s.device_.Reset();
 			s.immediate_context_ = nullptr;
 			s.deferred_.Reset();
@@ -422,6 +424,35 @@ namespace vr::hidden_area_mask
 		{
 			return false;
 		}
+		struct rejected_dsv_cache
+		{
+			std::array<ID3D11DepthStencilView*, 8> dsvs{};
+			std::size_t cursor{};
+			std::uint32_t width{};
+			std::uint32_t height{};
+			std::uint64_t epoch{};
+		};
+		thread_local rejected_dsv_cache negative_dsvs{};
+		const auto epoch = s.device_epoch.load(std::memory_order_acquire);
+		if (negative_dsvs.width != expected_width ||
+			negative_dsvs.height != expected_height ||
+			negative_dsvs.epoch != epoch)
+		{
+			negative_dsvs.dsvs.fill(nullptr);
+			negative_dsvs.cursor = 0;
+			negative_dsvs.width = expected_width;
+			negative_dsvs.height = expected_height;
+			negative_dsvs.epoch = epoch;
+		}
+		for (auto* const rejected_dsv : negative_dsvs.dsvs)
+		{
+			if (rejected_dsv == dsv) return false;
+		}
+		const auto remember_rejected = [&]() noexcept
+		{
+			negative_dsvs.dsvs[negative_dsvs.cursor++ % negative_dsvs.dsvs.size()] = dsv;
+			return false;
+		};
 
 		Microsoft::WRL::ComPtr<ID3D11CommandList> commands;
 		{
@@ -458,7 +489,7 @@ namespace vr::hidden_area_mask
 			dsv_desc.Texture2D.MipSlice != 0 ||
 			(dsv_desc.Flags & D3D11_DSV_READ_ONLY_DEPTH) != 0)
 		{
-			return false;
+			return remember_rejected();
 		}
 
 		Microsoft::WRL::ComPtr<ID3D11Resource> res;
@@ -475,7 +506,7 @@ namespace vr::hidden_area_mask
 			tex_desc.SampleDesc.Count != 1 ||
 			tex_desc.ArraySize != 1)
 		{
-			return false;
+			return remember_rejected();
 		}
 
 		Microsoft::WRL::ComPtr<ID3D11Device> ctx_dev;

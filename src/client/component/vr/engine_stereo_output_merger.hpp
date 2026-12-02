@@ -19,7 +19,7 @@ namespace vr::engine_stereo_output_merger
 	using clear_state_observer_fn = void(*)(ID3D11DeviceContext*,
 		std::uintptr_t) noexcept;
 	using depth_bind_observer_fn = void(*)(ID3D11DeviceContext*,
-		ID3D11DepthStencilView*) noexcept;
+		ID3D11DepthStencilView*, ID3D11RenderTargetView*) noexcept;
 	using post_clear_depth_hook_fn = void(*)(ID3D11DeviceContext*,
 		ID3D11DepthStencilView*, UINT, FLOAT) noexcept;
 	enum class clear_observer_channel : std::uint8_t

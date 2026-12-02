@@ -433,7 +433,7 @@ namespace vr::openvr
 				diagnostics::record_trace(diagnostics::trace_event::present_pre,
 					event.frame_index, event.graphics.generation);
 			}
-			publish_status_locked();
+			publish_status_throttled_locked();
 		}
 
 		void on_present(const d3d11::device_snapshot& graphics, const std::uint64_t frame)
@@ -600,7 +600,7 @@ namespace vr::openvr
 					input_actions_.sample(ui_head_valid_&&system_->IsInputAvailable(),ui_head_valid_ ? controller_input::input_reason::input_unavailable :
 						!pose.bDeviceIsConnected ? controller_input::input_reason::hmd_disconnected : controller_input::input_reason::hmd_pose_invalid);
 			}
-			publish_status_locked();
+			publish_status_throttled_locked();
 		}
 
 		void on_resize_before(const d3d11::resize_event& event) noexcept
@@ -802,10 +802,27 @@ namespace vr::openvr
 			status_.present_owner_transaction_thread_id = present_transaction_.thread_id;
 			const std::lock_guard lock(status_mutex_);
 			status_snapshot_ = status_;
+			last_status_publish_ms_ = GetTickCount64();
+			last_published_state_ = status_.state;
 			session_running_atomic_.store(status_.applied_enabled && status_.session_running,
 				std::memory_order_release);
 			desired_enabled_atomic_.store(status_.desired_enabled, std::memory_order_release);
 			applied_enabled_atomic_.store(status_.applied_enabled, std::memory_order_release);
+		}
+
+		void publish_status_throttled_locked() noexcept
+		{
+			session_running_atomic_.store(status_.applied_enabled && status_.session_running,
+				std::memory_order_release);
+			desired_enabled_atomic_.store(status_.desired_enabled, std::memory_order_release);
+			applied_enabled_atomic_.store(status_.applied_enabled, std::memory_order_release);
+			if (status_.requested_scene_mode != scene_mode::engine_stereo ||
+				status_.present_owner_pre_count <= 4 ||
+				status_.state != last_published_state_ ||
+				(GetTickCount64() - last_status_publish_ms_) >= 100)
+			{
+				publish_status_locked();
+			}
 		}
 
 		bool fail(const runtime_state state, const std::string& operation, const std::int64_t result,
@@ -2244,6 +2261,8 @@ namespace vr::openvr
 		bool auto_initialize_allowed_{true};
 		std::uint64_t initialization_device_generation_{};
 		std::atomic_uint64_t resize_pending_generation_{};
+		std::uint64_t last_status_publish_ms_{};
+		runtime_state last_published_state_{runtime_state::disabled};
 		std::atomic_bool session_running_atomic_{};
 		std::atomic_bool desired_enabled_atomic_{};
 		std::atomic_bool applied_enabled_atomic_{};

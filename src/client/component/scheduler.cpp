@@ -214,27 +214,49 @@ namespace scheduler
 		}
 	}
 
+	namespace
+	{
+		void add_task(const std::function<bool()>& callback, const pipeline type,
+		              const std::chrono::milliseconds delay, const std::chrono::milliseconds phase)
+		{
+			assert(type >= 0 && type < pipeline::count);
+
+			task task;
+			task.handler = callback;
+			task.interval = delay;
+			task.last_call = std::chrono::high_resolution_clock::now() + phase;
+
+			pipelines[type].add(std::move(task));
+		}
+
+		// OptiLord-Lab: ~14 asset refresh loops are registered at startup with the
+		// same 250 ms interval. last_call = now after each run keeps them aligned
+		// forever, so they all ran on one frame (a 4 Hz frame-time spike). Delay
+		// each periodic loop's first run by a distinct phase (never earlier) so
+		// the work spreads over the interval. once()/schedule() keep exact timing.
+		std::chrono::milliseconds loop_phase(const std::chrono::milliseconds delay)
+		{
+			if (delay < std::chrono::milliseconds(50)) return {};
+			static std::atomic_uint32_t counter{};
+			const auto step = counter.fetch_add(1, std::memory_order_relaxed);
+			return std::chrono::milliseconds((step * 37u) % static_cast<std::uint32_t>(delay.count()));
+		}
+	}
+
 	void schedule(const std::function<bool()>& callback, const pipeline type,
 	              const std::chrono::milliseconds delay)
 	{
-		assert(type >= 0 && type < pipeline::count);
-
-		task task;
-		task.handler = callback;
-		task.interval = delay;
-		task.last_call = std::chrono::high_resolution_clock::now();
-
-		pipelines[type].add(std::move(task));
+		add_task(callback, type, delay, {});
 	}
 
 	void loop(const std::function<void()>& callback, const pipeline type,
 	          const std::chrono::milliseconds delay)
 	{
-		schedule([callback]()
+		add_task([callback]()
 		{
 			callback();
 			return cond_continue;
-		}, type, delay);
+		}, type, delay, loop_phase(delay));
 	}
 
 	void once(const std::function<void()>& callback, const pipeline type,

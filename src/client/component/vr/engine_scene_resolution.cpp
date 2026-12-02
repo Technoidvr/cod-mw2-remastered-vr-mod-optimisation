@@ -193,6 +193,7 @@ namespace vr::engine_scene_resolution
 		return true;
 	}
 
+	extent requested_extent() noexcept { return unpack(requested.load(std::memory_order_acquire)); }
 	bool ready() noexcept { return state.load(std::memory_order_acquire) == phase::ready; }
 	bool accepts_source(const extent actual) noexcept
 	{

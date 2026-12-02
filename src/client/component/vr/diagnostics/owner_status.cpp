@@ -32,7 +32,11 @@ namespace vr::diagnostics::detail
 			<< " last(tile/cfg/act/main/trans/tr_en/cache)="
 			<< sun.last_tile << '/' << sun.last_configured << '/' << sun.last_active << '/'
 			<< sun.last_main_target << '/' << sun.last_trans_target << '/'
-			<< sun.last_trans_enabled << '/' << sun.last_cache_enabled << '\n';
+			<< sun.last_trans_enabled << '/' << sun.last_cache_enabled
+			<< " last_tex(w/h/fmt/bind/r)="
+			<< sun.last_tex_width << '/' << sun.last_tex_height << '/'
+			<< sun.last_tex_format << "/0x" << std::hex << sun.last_tex_bind << std::dec
+			<< '/' << sun.last_tex_reason << '\n';
 		output << "  backend_owner_context_lock: acquires="
 			<< owner_pass_status.production_context_lock_acquires;
 		output << " failures=" << owner_pass_status.production_context_lock_failures;

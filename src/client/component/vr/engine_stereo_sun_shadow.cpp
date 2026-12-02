@@ -34,6 +34,46 @@ namespace vr::engine_stereo_sun_shadow
 		std::atomic_uint32_t last_tile{}, last_configured{}, last_active{},
 			last_main_target{}, last_trans_target{}, last_trans_enabled{},
 			last_cache_enabled{};
+		std::atomic_uint32_t last_tex_width{}, last_tex_height{}, last_tex_format{},
+			last_tex_bind{}, last_tex_reason{};
+		void note_tex_reject(const bool record_diagnostics, const std::uint32_t reason,
+			const D3D11_TEXTURE2D_DESC* const desc = nullptr) noexcept
+		{
+			if (!record_diagnostics) return;
+			++reject_texture;
+			last_tex_reason.store(reason, std::memory_order_relaxed);
+			if (desc != nullptr)
+			{
+				last_tex_width.store(desc->Width, std::memory_order_relaxed);
+				last_tex_height.store(desc->Height, std::memory_order_relaxed);
+				last_tex_format.store(static_cast<std::uint32_t>(desc->Format), std::memory_order_relaxed);
+				last_tex_bind.store(desc->BindFlags, std::memory_order_relaxed);
+			}
+			else
+			{
+				last_tex_width.store(0, std::memory_order_relaxed);
+				last_tex_height.store(0, std::memory_order_relaxed);
+				last_tex_format.store(0, std::memory_order_relaxed);
+				last_tex_bind.store(0, std::memory_order_relaxed);
+			}
+		}
+		[[nodiscard]] bool valid_sun_depth_format(const DXGI_FORMAT fmt) noexcept
+		{
+			switch (fmt)
+			{
+			case DXGI_FORMAT_R16_TYPELESS:
+			case DXGI_FORMAT_R24G8_TYPELESS:
+			case DXGI_FORMAT_R32_TYPELESS:
+			case DXGI_FORMAT_R32G8X24_TYPELESS:
+			case DXGI_FORMAT_D16_UNORM:
+			case DXGI_FORMAT_D24_UNORM_S8_UINT:
+			case DXGI_FORMAT_D32_FLOAT:
+			case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+				return true;
+			default:
+				return false;
+			}
+		}
 		template<class T> T read(const void* data, std::size_t offset) noexcept
 		{
 			T result{}; std::memcpy(&result, static_cast<const std::uint8_t*>(data) + offset, sizeof(result)); return result;
@@ -88,6 +128,22 @@ namespace vr::engine_stereo_sun_shadow
 			if (resource && (resource.Get() == target || resource.Get() == secondary))
 			{
 				last_matching_dsv.store(view, std::memory_order_relaxed);
+				return true;
+			}
+			cache_non_matching(view);
+			return false;
+		}
+		bool rtv_matches_watched(ID3D11RenderTargetView* view, ID3D11Resource* target,
+			ID3D11Resource* secondary) noexcept
+		{
+			if (!view || (!target && !secondary)) return false;
+			if (view == last_matching_rtv.load(std::memory_order_relaxed)) return true;
+			if (is_cached_non_matching(view)) return false;
+			Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+			view->GetResource(&resource);
+			if (resource && (resource.Get() == target || resource.Get() == secondary))
+			{
+				last_matching_rtv.store(view, std::memory_order_relaxed);
 				return true;
 			}
 			cache_non_matching(view);
@@ -162,14 +218,16 @@ namespace vr::engine_stereo_sun_shadow
 				engine_stereo_execution::invocation_observer_channel::sun_reuse,
 				armed ? invocation : nullptr);
 		}
-		void on_depth_bind(ID3D11DeviceContext* context, ID3D11DepthStencilView* depth) noexcept
+		void on_depth_bind(ID3D11DeviceContext* context, ID3D11DepthStencilView* depth,
+			ID3D11RenderTargetView* rtv0) noexcept
 		{
 			auto* const primary = watched[0].load(std::memory_order_acquire);
 			auto* const secondary = watched[1].load(std::memory_order_acquire);
 			if (!primary && !secondary) return;
 			if (context != owner_context.load(std::memory_order_acquire)) return;
 			if (engine_stereo_execution::in_known_conversion(context)) return;
-			const bool matches = dsv_matches_watched(depth, primary, secondary) || secondary != nullptr;
+			const bool matches = dsv_matches_watched(depth, primary, secondary) ||
+				(secondary != nullptr && rtv_matches_watched(rtv0, primary, secondary));
 			binding_uncertain.store(false, std::memory_order_release);
 			set_draw_observer_armed(matches);
 		}
@@ -263,27 +321,29 @@ namespace vr::engine_stereo_sun_shadow
 			native_render_contract::target_registry_base + main_target * native_render_contract::target_registry_stride);
 		if (!image || !image->texture.shaderView)
 		{
-			if (record_diagnostics) ++reject_texture;
+			note_tex_reject(record_diagnostics, 1);
 			return false;
 		}
 		Microsoft::WRL::ComPtr<ID3D11Resource> resource;
 		image->texture.shaderView->GetResource(&resource);
 		if (!resource || FAILED(resource.As(&texture)) || texture.Get() != image->texture.map)
 		{
-			if (record_diagnostics) ++reject_texture;
+			note_tex_reject(record_diagnostics, 2);
 			return false;
 		}
 		D3D11_TEXTURE2D_DESC d{};
 		texture->GetDesc(&d);
-		if (d.Width != tile || d.Height != tile * configured ||
-			d.Format != DXGI_FORMAT_R24G8_TYPELESS || d.MipLevels != 1 ||
+		if (d.Width < tile || d.Height < tile ||
+			!valid_sun_depth_format(d.Format) || d.MipLevels != 1 ||
 			d.ArraySize != 1 || d.SampleDesc.Count != 1 || d.SampleDesc.Quality ||
 			d.Usage != D3D11_USAGE_DEFAULT ||
-			d.BindFlags != (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) ||
+			(d.BindFlags & (D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE)) !=
+				(D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE) ||
+			(d.BindFlags & (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET)) != 0 ||
 			d.CPUAccessFlags || d.MiscFlags)
 		{
+			note_tex_reject(record_diagnostics, 3, &d);
 			texture.Reset();
-			if (record_diagnostics) ++reject_texture;
 			return false;
 		}
 		if (trans_enabled != 0)
@@ -293,7 +353,7 @@ namespace vr::engine_stereo_sun_shadow
 			if (!trans_image || !trans_image->texture.shaderView)
 			{
 				texture.Reset();
-				if (record_diagnostics) ++reject_texture;
+				note_tex_reject(record_diagnostics, 4);
 				return false;
 			}
 			Microsoft::WRL::ComPtr<ID3D11Resource> trans_res;
@@ -302,7 +362,7 @@ namespace vr::engine_stereo_sun_shadow
 			if (!trans_res || FAILED(trans_res.As(&trans_tex)) || trans_tex.Get() != trans_image->texture.map)
 			{
 				texture.Reset();
-				if (record_diagnostics) ++reject_texture;
+				note_tex_reject(record_diagnostics, 5);
 				return false;
 			}
 			D3D11_TEXTURE2D_DESC td{};
@@ -311,8 +371,8 @@ namespace vr::engine_stereo_sun_shadow
 				td.SampleDesc.Count != 1 || td.SampleDesc.Quality || td.Usage != D3D11_USAGE_DEFAULT ||
 				(td.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0 || td.CPUAccessFlags || td.MiscFlags)
 			{
+				note_tex_reject(record_diagnostics, 6, &td);
 				texture.Reset();
-				if (record_diagnostics) ++reject_texture;
 				return false;
 			}
 			output.transparent_resource = reinterpret_cast<std::uintptr_t>(trans_res.Get());
@@ -346,13 +406,17 @@ namespace vr::engine_stereo_sun_shadow
 			const auto binding = engine_stereo_output_merger::get_current_binding(context);
 			if (binding.valid)
 			{
-				on_depth_bind(context, reinterpret_cast<ID3D11DepthStencilView*>(binding.depth_stencil));
+				on_depth_bind(context,
+					reinterpret_cast<ID3D11DepthStencilView*>(binding.depth_stencil),
+					reinterpret_cast<ID3D11RenderTargetView*>(binding.render_target_0));
 			}
 			else
 			{
+				Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv0;
 				Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth;
-				context->OMGetRenderTargets(0, nullptr, &depth);
-				on_depth_bind(context, depth.Get());
+				context->OMGetRenderTargets(transparent_resource != nullptr ? 1u : 0u,
+					transparent_resource != nullptr ? rtv0.GetAddressOf() : nullptr, &depth);
+				on_depth_bind(context, depth.Get(), rtv0.Get());
 			}
 		}
 	}
@@ -413,6 +477,11 @@ namespace vr::engine_stereo_sun_shadow
 			last_trans_target.load(std::memory_order_relaxed),
 			last_trans_enabled.load(std::memory_order_relaxed),
 			last_cache_enabled.load(std::memory_order_relaxed),
+			last_tex_width.load(std::memory_order_relaxed),
+			last_tex_height.load(std::memory_order_relaxed),
+			last_tex_format.load(std::memory_order_relaxed),
+			last_tex_bind.load(std::memory_order_relaxed),
+			last_tex_reason.load(std::memory_order_relaxed),
 		};
 	}
 	void install() noexcept

@@ -963,6 +963,13 @@ namespace
 		}
 		write_float(0x148, 4.0f);
 
+		vr::engine_stereo_view::culling_union_slot tight{};
+		vr::tests::require(vr::engine_stereo_view::derive_culling_union(
+			natural.data(), configs, tight, 0.0f, 12.0f) &&
+			tight.near_distance_units == 1.0f &&
+			std::abs(tight.horizontal_origin_expansion - (3.15f / 12.0f)) < 0.0001f,
+			"tight world-distance culling reference changed near plane or miscomputed horizontal expansion");
+
 		auto incoherent = configs;
 		++incoherent[1].pair_id;
 		vr::tests::require(!vr::engine_stereo_view::derive(natural.data(), incoherent, pair),

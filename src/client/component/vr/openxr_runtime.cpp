@@ -175,6 +175,9 @@ namespace vr::openxr
 			XrFrameState state{};
 			std::array<XrView, 2> views{};
 			head_pose_bridge::tracking_pose head;
+			head_pose_bridge::reference_policy head_policy{head_pose_bridge::reference_policy::retain_reference};
+			std::chrono::steady_clock::time_point head_sampled_at{};
+			std::chrono::steady_clock::time_point started_at{};
 		} prediction_;
 		// H2's frontend runs one native frame ahead of the Present owner: a family
 		// published at Present-post(k) is read by frontend k+2 and submitted at
@@ -279,9 +282,7 @@ namespace vr::openxr
 
 		void prepare_frame(const d3d11::device_snapshot&, std::uint64_t)
 		{
-			const wait_timing::scoped_lock lock(mutex_, wait_timing::site::xr_prepare);
-			status_.direct_renderer_thread_id = GetCurrentThreadId();
-			publish_status_locked();
+			direct_renderer_thread_id_atomic_.store(GetCurrentThreadId(), std::memory_order_relaxed);
 		}
 
 		bool initialize(const d3d11::device_snapshot& graphics)
@@ -339,7 +340,7 @@ namespace vr::openxr
 			if (!prediction_.sdk_frame_open && queued_.waited && session_running_ &&
 			    !status_.reinitialize_pending && status_.state != runtime_state::fatal_for_vr)
 				(void)promote_queued();
-			publish_status_locked();
+			publish_status_throttled_locked();
 		}
 		void on_present_post(const d3d11::present_event& event, HRESULT result)
 		{
@@ -372,7 +373,7 @@ namespace vr::openxr
 				else if (!queued_.waited && !prediction_.ui_only && status_.requested_scene_mode == scene_mode::engine_stereo)
 					(void)queue_prediction(event.frame_index);
 			}
-			publish_status_locked();
+			publish_status_throttled_locked();
 		}
 		// CPU/WARP fixture entry: never substitutes a virtual Present for H2 stereo.
 		void on_present(const d3d11::device_snapshot& graphics, std::uint64_t frame)
@@ -447,6 +448,8 @@ namespace vr::openxr
 				const std::lock_guard lock(status_mutex_);
 				snapshot = status_snapshot_;
 			}
+			if (const auto tid = direct_renderer_thread_id_atomic_.load(std::memory_order_relaxed); tid != 0)
+				snapshot.direct_renderer_thread_id = tid;
 			snapshot.capture.snapshot_busy = !capture_.try_get_status(snapshot.capture);
 			return snapshot;
 		}
@@ -473,12 +476,31 @@ namespace vr::openxr
 
 		void publish_status_locked() noexcept
 		{
+			if (const auto tid = direct_renderer_thread_id_atomic_.load(std::memory_order_relaxed); tid != 0)
+				status_.direct_renderer_thread_id = tid;
 			const std::lock_guard lock(status_mutex_);
 			status_snapshot_ = status_;
+			last_status_publish_ms_ = GetTickCount64();
+			last_published_state_ = status_.state;
 			session_running_atomic_.store(status_.applied_enabled && status_.session_running,
 			                              std::memory_order_release);
 			desired_enabled_atomic_.store(status_.desired_enabled, std::memory_order_release);
 			applied_enabled_atomic_.store(status_.applied_enabled, std::memory_order_release);
+		}
+
+		void publish_status_throttled_locked() noexcept
+		{
+			session_running_atomic_.store(status_.applied_enabled && status_.session_running,
+			                              std::memory_order_release);
+			desired_enabled_atomic_.store(status_.desired_enabled, std::memory_order_release);
+			applied_enabled_atomic_.store(status_.applied_enabled, std::memory_order_release);
+			if (status_.requested_scene_mode != scene_mode::engine_stereo ||
+				status_.present_owner_pre_count <= 4 ||
+				status_.state != last_published_state_ ||
+				(GetTickCount64() - last_status_publish_ms_) >= 100)
+			{
+				publish_status_locked();
+			}
 		}
 
 		void publish_progress_locked(const char* const stage, const std::string& operation)
@@ -1000,6 +1022,7 @@ namespace vr::openxr
 			apply_controller_reference(std::move(controller_reference), startup.pose_pipeline);
 			// A new LOCAL space cannot reuse a reference from an older session.
 			head_pose_bridge::request_recenter();
+			engine_stereo_bridge::set_family_promoted_observer(&head_pose_bridge::promote_staged_pose);
 			status_.controller_input_ready = true;
 			native_menu::set_requested(true);
 			status_.submission_on_game_device = true;
@@ -1114,6 +1137,8 @@ namespace vr::openxr
 			status_.controller_input_ready = false;
 			native_menu::set_requested(false);
 			pause_dim_ = 0;
+			engine_stereo_bridge::set_family_promoted_observer(nullptr);
+			head_pose_bridge::clear_staged_pose();
 			head_pose_bridge::invalidate_pose();
 			if (prediction_.sdk_frame_open)
 			{
@@ -1413,11 +1438,14 @@ namespace vr::openxr
 			queued_ = {};
 			prediction_.waited = false;
 			prediction_.sdk_frame_open = true;
+			prediction_.started_at = std::chrono::steady_clock::now();
+			head_pose_bridge::promote_staged_pose(prediction_.pair);
 			return true;
 		}
 		// Teardown/session stop only: the waited frame is never begun.
 		void discard_queued()
 		{
+			head_pose_bridge::clear_staged_pose();
 			if (queued_.native_pair_admitted)
 			{
 				std::swap(prediction_, queued_);
@@ -1557,6 +1585,7 @@ namespace vr::openxr
 			if (!try_arm_native())
 				return false;
 			prediction_ = {};
+			prediction_.started_at = std::chrono::steady_clock::now();
 			prediction_.state = {XR_TYPE_FRAME_STATE};
 			prediction_.pair = pair;
 			const XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
@@ -1707,9 +1736,13 @@ namespace vr::openxr
 				                                       eye_poses[1].position_meters), .5f),
 				    pose_filter::rotation(pose_filter::slerp(eye_rotations[0], eye_rotations[1], .5f))};
 			}
-			head_pose_bridge::publish_tracking_pose(
-			    prediction_.head, pair, std::chrono::steady_clock::now(),
-			    head_reference_policy(session_state_, state.viewStateFlags, head.locationFlags));
+			prediction_.head_policy = head_reference_policy(session_state_, state.viewStateFlags, head.locationFlags);
+			prediction_.head_sampled_at = std::chrono::steady_clock::now();
+			if (!queued)
+			{
+				head_pose_bridge::publish_tracking_pose(
+				    prediction_.head, pair, prediction_.head_sampled_at, prediction_.head_policy);
+			}
 			std::string operation;
 			XrResult input_result{};
 			if (!inputs_.sample(dispatch_,
@@ -1777,6 +1810,15 @@ namespace vr::openxr
 					return fail(
 					    runtime_state::fatal_for_vr, "OpenXR predicted view family", XR_ERROR_POSE_INVALID);
 				}
+				if (queued)
+				{
+					if (engine_stereo_bridge::current_published_frame_id() == pair)
+						head_pose_bridge::publish_tracking_pose(
+						    prediction_.head, pair, prediction_.head_sampled_at, prediction_.head_policy);
+					else
+						head_pose_bridge::stage_tracking_pose(
+						    prediction_.head, pair, prediction_.head_sampled_at, prediction_.head_policy);
+				}
 				// Bootstrap observations need poses but cannot retain an XR frame for
 				// a source whose game-device content proof is not ready yet.
 				if (!status_.native_renderer_ready)
@@ -1786,7 +1828,12 @@ namespace vr::openxr
 				}
 			}
 			else
+			{
 				engine_stereo_bridge::invalidate_views();
+				if (queued)
+					head_pose_bridge::publish_tracking_pose(
+					    prediction_.head, pair, prediction_.head_sampled_at, prediction_.head_policy);
+			}
 			prediction_.views_valid = true;
 			status_.frame_context_id = pair;
 			++status_.frame_context_prepare_count;
@@ -1973,7 +2020,15 @@ namespace vr::openxr
 				{
 					status_.last_compositor_error =
 					    "waiting for the exact predicted native OpenXR stereo pair";
-					if (++prediction_.pending_presents >= 4)
+					const auto elapsed = std::chrono::steady_clock::now() - prediction_.started_at;
+					const auto period_ns = prediction_.state.predictedDisplayPeriod > 0
+					                           ? prediction_.state.predictedDisplayPeriod
+					                           : 11'111'111LL;
+					const auto timeout = std::max(
+					    std::chrono::milliseconds(50),
+					    std::chrono::duration_cast<std::chrono::milliseconds>(
+					        std::chrono::nanoseconds(period_ns * 4)));
+					if (++prediction_.pending_presents >= 4 && elapsed >= timeout)
 						return finish_prediction(world_submission::omit);
 					return true;
 				}
@@ -2075,6 +2130,9 @@ namespace vr::openxr
 		bool auto_initialize_allowed_{true};
 		std::uint64_t initialization_generation_{};
 		std::atomic_uint64_t resize_generation_{};
+		std::atomic<std::uint32_t> direct_renderer_thread_id_atomic_{};
+		std::uint64_t last_status_publish_ms_{};
+		runtime_state last_published_state_{runtime_state::disabled};
 		std::atomic_bool session_running_atomic_{};
 		std::atomic_bool desired_enabled_atomic_{};
 		std::atomic_bool applied_enabled_atomic_{};

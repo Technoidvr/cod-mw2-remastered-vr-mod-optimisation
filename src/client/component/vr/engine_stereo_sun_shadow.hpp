@@ -62,6 +62,8 @@ namespace vr::engine_stereo_sun_shadow
 		std::uint32_t last_tile{}, last_configured{}, last_active{},
 			last_main_target{}, last_trans_target{}, last_trans_enabled{},
 			last_cache_enabled{};
+		std::uint32_t last_tex_width{}, last_tex_height{}, last_tex_format{},
+			last_tex_bind{}, last_tex_reason{};
 	};
 	void install() noexcept;
 	bool snapshot(void* data, void* record, inputs& output,

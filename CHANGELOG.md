@@ -4,6 +4,30 @@ All notable changes in **OptiLord** (maintained by **TechnoidVR**, based on **Ov
 
 ---
 
+## [0.8.0] — OptiLord (OpenXR Pose-Sync & Late-Frame Fixes, CPU Hot-Path Relief, 1024px Sun Shadow Reuse & A/B Diagnostics)
+
+### OpenXR Head-Tracking Sync & Late World-Frame Stability (`v0.8.0`)
+- **Staged Pose Handoff Between `openxr_runtime`, `engine_stereo_bridge` & `head_pose_bridge` (`openxr_runtime.cpp`, `engine_stereo_bridge.{hpp,cpp}`, `head_pose_bridge.{hpp,cpp}`)**:
+  - Added `stage_tracking_pose()`, `promote_staged_pose()`, and `clear_staged_pose()` in `head_pose_bridge`, plus `current_published_frame_id()` and `set_family_promoted_observer()` in `engine_stereo_bridge`.
+  - When `queue_prediction(N+1)` defers family `N+1` into `next_family` while family `N` is still active, `P(N+1)` is now staged instead of overwriting `P(N)` in `head_pose_bridge`, eliminating pose desynchronization between the rendered frame and `xrEndFrame` on minor FPS dips (violent ATW head jitter under VDXR / OpenXR).
+- **Elapsed-Time Gate for Late World Frames (`openxr_runtime.cpp`)**:
+  - Updated `complete_native()` so `++prediction_.pending_presents >= 4` also checks elapsed time since `prediction_.started_at` against `std::max(50ms, 4 * predictedDisplayPeriod)`, preventing desktop `SyncInterval = 0` (~0.6 ms/Present) from burning 4 Presents in ~2.4 ms and aborting valid world frames.
+
+### 1024px Sun Shadow Reuse & CPU Hot-Path Optimizations (`v0.8.0`)
+- **Relaxed Sun-Shadow Atlas Validation & RTV0 Observer (`engine_stereo_sun_shadow.{hpp,cpp}`, `engine_stereo_output_merger.{hpp,cpp}`, `diagnostics/owner_status.cpp`)**:
+  - Relaxed `snapshot()` texture validation from strict `d.Width != tile || d.Height != tile * configured` to `d.Width < tile || d.Height < tile`, enabling `sun_shadow_reuse` on `1024px` / sub-configured atlas layouts, and armed the per-draw sun-reuse observer only when the watched DSV or RTV slot 0 is bound.
+- **CPU Hot-Path & Smoothness Improvements (`map_patches.cpp`, `scheduler.cpp`, `ladder_scene.cpp`, `scripted_sequences.cpp`, `scripted_arms_runtime.cpp`, `mounted_turret.cpp`, `head_pose_bridge.{hpp,cpp}`, `openxr_runtime.cpp`, `openvr_runtime.cpp`, `engine_stereo_*.cpp`, `controller_locomotion.hpp`, `controller_component.cpp`)**:
+  - Made `r_decode_light_grid_block_stub()` conditional in `map_patches.cpp` so `VirtualProtect` + `FlushInstructionCache` only run when the patched byte actually changes.
+  - Made `openxr_runtime::prepare_frame()` and `head_pose_bridge::is_enabled()` lock-free (`direct_renderer_thread_id_atomic_` / `enabled_atomic`), added `has_publication` / `any_active` fast-paths in `scripted_sequences.cpp`, reordered cheapest-first checks with cached `Dvar_FindVar` in `scripted_arms_runtime.cpp` and `mounted_turret.cpp`, and cached `Dvar_FindVar` lookups across hot gameplay/VR paths (`empty_hands_native.cpp`, `first_person_mesh_size.cpp`, `attachment_pose.cpp`, `scripted_body.cpp`, `viewmodel_visibility.cpp`).
+  - Added O(1) `entity_index[4000]` lookup in `ladder_scene.cpp`, phase-staggered `scheduler::loop()` (`>= 50 ms` loops via `loop_phase()`), and `hitch_tolerance` (`500 ms`) in `controller_locomotion.hpp` / `controller_component.cpp` so brief hitches no longer force releasing held movement sticks.
+
+### A/B Diagnostics & Documentation (`v0.8.0`)
+- **Region Capture Comparison & LOD Protocol (`tools/analyze_region_capture.py`, `tools/compare_region_captures.py`, `LOD_TEST_FR.md`)**:
+  - Added `pairs.csv` output (`owner_ms`, `draw_indexed`, `indices`, `us_per_draw`, `marker`) to `analyze_region_capture.py`, added `compare_region_captures.py` for A/B `B-A` regressions, and added `LOD_TEST_FR.md` for isolating high-draw scenes vs CPU/driver stalls.
+- Bumped `version.json`, installer metadata (`optilord_installer.{cpp,rc,manifest}`), and repository docs (`CHANGELOG.md`, `OPTIMIZATIONS.md`, `OPTIMIZATIONS_FR.md`, `README.md`) to **`0.8.0`**.
+
+---
+
 ## [0.7.0] — OptiLord (Generalized Sun Shadow Reuse, CommandList Caching & PIP Scope Optimization)
 
 ### Generalized Sun Shadow Reuse & Diagnostics (`v0.7.0`)

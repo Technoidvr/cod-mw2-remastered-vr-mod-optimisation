@@ -40,7 +40,6 @@ namespace vr::controller_input
 			};
 			if (!gameplay || !input.focused || !input.move_active || !input.turn_active ||
 				input.sequence == 0 || input.sampled_at > now ||
-				now - input.sampled_at > std::chrono::milliseconds(150) ||
 				!finite_axis(input.move) || !finite_axis(input.turn) ||
 				!std::isfinite(deadzone) || deadzone < 0.05f || deadzone > 0.5f ||
 				!std::isfinite(turning.snap_degrees) || turning.snap_degrees < 5.0f || turning.snap_degrees > 90.0f ||
@@ -52,9 +51,17 @@ namespace vr::controller_input
 				reset();
 				return result;
 			}
+			// A stale sample never moves the player. A brief frame/input hitch keeps a
+			// held stick armed; pause, focus loss, recenter and mode changes still
+			// reset above/below and require neutral. Longer stalls also require it.
+			if (now - input.sampled_at > std::chrono::milliseconds(150))
+			{
+				if (!armed_ || now - input.sampled_at > hitch_tolerance) reset();
+				return result;
+			}
 			if (generation_ != input.reference_generation || input.sequence < sequence_ ||
 				mode_ != turning.mode || (armed_ && (now < last_consumed_ ||
-					now - last_consumed_ > std::chrono::milliseconds(150))))
+					now - last_consumed_ > hitch_tolerance)))
 			{
 				reset();
 				generation_ = input.reference_generation;
@@ -110,6 +117,8 @@ namespace vr::controller_input
 		}
 
 	private:
+		// Frame hitches up to this long do not disarm a held stick.
+		static constexpr auto hitch_tolerance = std::chrono::milliseconds(500);
 		bool armed_{};
 		bool turn_latched_{};
 		std::uint64_t sequence_{};

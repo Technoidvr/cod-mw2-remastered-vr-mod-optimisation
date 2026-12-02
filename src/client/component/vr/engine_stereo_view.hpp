@@ -184,7 +184,8 @@ namespace vr::engine_stereo_view
 	// view-slot finalizer before giving this slot to the visibility transaction.
 	[[nodiscard]] bool derive_culling_union(const void* natural_slot,
 		const std::array<engine_stereo_bridge::render_config, 2>& configs,
-		culling_union_slot& output,float screen_scope_aspect=0) noexcept;
+		culling_union_slot& output, float screen_scope_aspect = 0,
+		float culling_reference_distance = 0.0f) noexcept;
 	[[nodiscard]] bool validate_finalized_culling_union(
 		const culling_union_slot& value) noexcept;
 

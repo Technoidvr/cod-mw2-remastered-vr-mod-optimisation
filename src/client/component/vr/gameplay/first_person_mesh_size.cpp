@@ -44,6 +44,15 @@ namespace vr::gameplay::first_person_mesh_size
 		std::map<bind_key, std::vector<hands::bone>> binds;
 		std::atomic_uint64_t packets{}, rejected{};
 		std::atomic_bool has_sizes{};
+		std::atomic_uint64_t object_bloom{0};
+		[[nodiscard]] std::uint64_t object_bloom_bits(const void* const object) noexcept
+		{
+			auto h = reinterpret_cast<std::uintptr_t>(object);
+			h ^= h >> 16;
+			h *= std::uintptr_t{0x9e3779b97f4a7c15ull};
+			h ^= h >> 32;
+			return (1ull << (h & 63u)) | (1ull << ((h >> 6) & 63u));
+		}
 
 		std::shared_ptr<vertex_copy> sized_vertices(const game::XSurface& original,float size)
 		{
@@ -132,15 +141,30 @@ namespace vr::gameplay::first_person_mesh_size
 	{
 		if (size==1.f && !has_sizes.load(std::memory_order_relaxed)) return;
 		const std::lock_guard lock(mutex);
-		witnesses[cursor++ % witnesses.size()] = {object, matrices, epoch, size};
+		auto& slot = witnesses[cursor++ % witnesses.size()];
+		const bool evicted = slot.object != nullptr && slot.object != object;
+		slot = {object, matrices, epoch, size};
+		if (evicted)
+		{
+			std::uint64_t union_mask{};
+			for (const auto& entry : witnesses)
+				if (entry.object != nullptr) union_mask |= object_bloom_bits(entry.object);
+			object_bloom.store(union_mask, std::memory_order_release);
+		}
+		else if (object != nullptr)
+		{
+			object_bloom.fetch_or(object_bloom_bits(object), std::memory_order_release);
+		}
 		has_sizes.store(true,std::memory_order_release);
 	}
 	float for_object(const void* object) noexcept
 	{
-		if (!has_sizes.load(std::memory_order_acquire)) return 1.f;
+		if (!object || !has_sizes.load(std::memory_order_acquire)) return 1.f;
+		const auto mask = object_bloom_bits(object);
+		if ((object_bloom.load(std::memory_order_acquire) & mask) != mask) return 1.f;
 		const void* matrices{};
 		std::uint32_t epoch{};
-		if (!object || !utils::native_memory::read_bytes(&matrices, static_cast<const std::byte*>(object) + 0xa8, sizeof(matrices)) ||
+		if (!utils::native_memory::read_bytes(&matrices, static_cast<const std::byte*>(object) + 0xa8, sizeof(matrices)) ||
 		    !utils::native_memory::read_bytes(&epoch, static_cast<const std::byte*>(object) + 0xb0, sizeof(epoch))) return 1.f;
 		const std::lock_guard lock(mutex);
 		for (std::size_t n = 0; n < witnesses.size(); ++n)
@@ -176,7 +200,9 @@ namespace vr::gameplay::first_person_mesh_size
 	void clear_after_drain() noexcept
 	{
 		const std::lock_guard lock(mutex);
-		witnesses = {}; cursor = 0; surfaces.clear(); vertices.clear(); binds.clear();has_sizes=false;
+		witnesses = {}; cursor = 0; surfaces.clear(); vertices.clear(); binds.clear();
+		object_bloom.store(0, std::memory_order_release);
+		has_sizes=false;
 	}
 	std::string status()
 	{

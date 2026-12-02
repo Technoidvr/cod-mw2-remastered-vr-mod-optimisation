@@ -30,6 +30,17 @@ namespace vr::gameplay::ladders::scene
         };
         std::unordered_map<game::XModel*,mesh> assets;
         std::vector<instance> instances;
+        // OptiLord-Lab: entity number -> index+1 into instances (0 = none).
+        // Replaces a linear find_if over up to 1024 instances for each of the
+        // 128 entities revisited every frame (~131k compares/frame).
+        constexpr unsigned entity_limit=4000;
+        std::array<std::uint32_t,entity_limit> entity_index{};
+        void rebuild_entity_index() noexcept
+        {
+            entity_index.fill(0);
+            for(std::size_t n=0;n<instances.size();++n)
+                if(const int e=instances[n].entity;e>0 && unsigned(e)<entity_limit)entity_index[e]=std::uint32_t(n+1);
+        }
         game::GfxWorld* world{};unsigned static_cursor{},entity_cursor{};
         std::uint64_t epoch{1},next_lease{},rejected{},queries{};
         constexpr unsigned max_instances=1024,max_edges=8192;
@@ -184,7 +195,7 @@ namespace vr::gameplay::ladders::scene
                 length(sub(to,from))*(1-hit.fraction)<clearance;
         }
     }
-    void reset()noexcept{assets.clear();instances.clear();world=nullptr;static_cursor=entity_cursor=0;++epoch;}
+    void reset()noexcept{assets.clear();instances.clear();entity_index.fill(0);world=nullptr;static_cursor=entity_cursor=0;++epoch;}
     void prepare(vec player,float units)
     {
         if(!game::CL_IsCgameInitialized() || !std::isfinite(units) || units<=0)return;
@@ -203,15 +214,18 @@ namespace vr::gameplay::ladders::scene
         // Revisit a bounded slice rather than scanning all entities every frame.
         for(unsigned n=0;n<128;++n)
         {
-            const int ent=int(++entity_cursor%3998)+1;const auto id=1000000u+unsigned(ent);
-            auto it=std::find_if(instances.begin(),instances.end(),[&](const instance& i){return i.id==id;});
-            if(it!=instances.end()){if(refresh_instance(*it))continue;instances.erase(it);}
+            const int ent=int(++entity_cursor%3998)+1;
+            if(const auto slot=entity_index[ent])
+            {
+                if(refresh_instance(instances[slot-1]))continue;
+                instances.erase(instances.begin()+(slot-1));rebuild_entity_index();
+            }
             short idx{};if(!read(reinterpret_cast<const short*>(0x14b113080)+ent,idx) || idx<=0 || idx>=4096)continue;
             const auto* obj=reinterpret_cast<const std::byte*>(0x14ae2dff0)+idx*0x240;
             unsigned char nmodels{};game::XModel** models{};game::XModel* model{};
             if(!at(obj,15,nmodels) || nmodels!=1 || !at(obj,216,models) || !read(models,model) || !profile(model) || instances.size()>=max_instances)continue;
-            instance item;item.id=id;item.model=model;item.entity=ent;item.generation=weapons::native_carry::entity_key(ent).generation;
-            if(refresh_instance(item)){item.lease=++next_lease;instances.push_back(item);}
+            instance item;item.id=1000000u+unsigned(ent);item.model=model;item.entity=ent;item.generation=weapons::native_carry::entity_key(ent).generation;
+            if(refresh_instance(item)){item.lease=++next_lease;instances.push_back(item);entity_index[ent]=std::uint32_t(instances.size());}
         }
         unsigned budget=4096;
         for(auto& i:instances)

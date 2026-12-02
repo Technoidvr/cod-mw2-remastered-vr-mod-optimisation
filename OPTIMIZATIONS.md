@@ -173,3 +173,14 @@ This document details the performance optimizations (CPU, GPU, Memory, D3D11, Op
 - **PIP Scope Rendering Modes & Effect Stripping (`settings.hpp`, `gameplay/optic_runtime.cpp`, `native_post_aa.cpp`, `engine_stereo_owner_pass.cpp`, `settings-schema.json`, `locales/*.json`)**:
   - Registered `vr_scopeRenderMode` (`on`, `thermal_only`, `off`) in `settings.performance` across all 9 launcher locales (`93` settings total), letting `thermal_only` fall back to the zero-cost same-eye magnified lens on standard optical scopes while keeping independent thermal optics active.
   - Bypassed `native_post_aa::select_display_target()` / `apply()` history work on `auxiliary_scene::view_index` and zeroed `thermal_scene::ssr_offset` on non-thermal `output.auxiliary_record` views.
+
+---
+
+## 14. OptiLord v0.8.0 — OpenXR Pose-Sync, Late-Frame Pacing, CPU Hot-Path Relief & A/B Diagnostics
+- **Staged OpenXR Pose Handoff (`head_pose_bridge.{hpp,cpp}`, `engine_stereo_bridge.{hpp,cpp}`, `openxr_runtime.cpp`)**:
+  - `queue_prediction(N+1)` no longer overwrites `head_pose_bridge` while family `N` is still active; instead `stage_tracking_pose()` holds `P(N+1)` until `engine_stereo_bridge` advances via `take_view_family_for_frontend()` / `invalidate_views_for()` or `promote_queued()` runs `promote_staged_pose()`, keeping rendered eye views and `xrEndFrame` submitted poses synchronized.
+- **Elapsed-Time Gate on Late World Frames (`openxr_runtime.cpp`)**:
+  - With desktop VSync forced to `SyncInterval = 0` in VR (~0.6 ms/Present), `complete_native()` now requires both `++prediction_.pending_presents >= 4` and elapsed wall time `>= max(50 ms, 4 * predictedDisplayPeriod)` before omitting a late world frame.
+- **1024px Sun Shadow Reuse & CPU Hot-Path Optimizations (`engine_stereo_sun_shadow.cpp`, `engine_stereo_output_merger.{hpp,cpp}`, `map_patches.cpp`, `scheduler.cpp`, `ladder_scene.cpp`, `scripted_sequences.cpp`, `scripted_arms_runtime.cpp`, `mounted_turret.cpp`, `controller_locomotion.hpp`, `controller_component.cpp`)**:
+  - Relaxed `snapshot()` texture size checks to `d.Width < tile || d.Height < tile` (fixing `1024px` shadow atlas rejection) and scoped the sun-reuse draw observer strictly to bound DSV/RTV0 targets.
+  - Eliminated unconditional `VirtualProtect` + `FlushInstructionCache` in `map_patches.cpp`, made `openxr_runtime::prepare_frame()` and `head_pose_bridge::is_enabled()` lock-free, added O(1) `entity_index[4000]` in `ladder_scene.cpp`, phase-staggered `scheduler::loop()` (`>= 50 ms`), cached hot `Dvar_FindVar` lookups, raised locomotion hitch tolerance to `500 ms`, and added `pairs.csv` + `compare_region_captures.py` + `LOD_TEST_FR.md`.

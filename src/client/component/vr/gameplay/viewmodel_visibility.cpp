@@ -36,6 +36,15 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		std::mutex frames_mutex, variants_mutex;
 		std::array<frame,128> frames{};
 		size_t sequence{};
+		std::atomic_uint64_t object_bloom{0};
+		[[nodiscard]] std::uint64_t object_bloom_bits(const void* const object) noexcept
+		{
+			auto h = reinterpret_cast<std::uintptr_t>(object);
+			h ^= h >> 16;
+			h *= std::uintptr_t{0x9e3779b97f4a7c15ull};
+			h ^= h >> 32;
+			return (1ull << (h & 63u)) | (1ull << ((h >> 6) & 63u));
+		}
 		// Immutable copies of METADATA only, never vertices/index buffers/materials.
 		// Scene packets retain these pointers across render workers and both eyes.
 		// Never recycle an entry while native work could still reference it.
@@ -68,9 +77,11 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		}
 		bool find(const void* object, frame& out) noexcept
 		{
+			if (!alive.load(std::memory_order_relaxed) || !object) return false;
+			const auto mask = object_bloom_bits(object);
+			if ((object_bloom.load(std::memory_order_acquire) & mask) != mask) return false;
 			const void* matrices{}; std::uint32_t epoch{};
-			if (!alive.load() || !object ||
-				!read(object,0xa8,matrices) || !read(object,0xb0,epoch)) return false;
+			if (!read(object,0xa8,matrices) || !read(object,0xb0,epoch)) return false;
 			const std::lock_guard lock(frames_mutex);
 			for (size_t n=0;n<frames.size();++n)
 			{
@@ -296,7 +307,20 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		const std::array<const game::XSurface*,8>& hidden_surfaces) noexcept
 	{
 		const std::lock_guard lock(frames_mutex);
-		frames[sequence++ % frames.size()]={object,matrices,epoch,bits,mode,omitted_arm_root,hidden_surfaces};
+		auto& slot = frames[sequence++ % frames.size()];
+		const bool evicted = slot.object != nullptr && slot.object != object;
+		slot = {object,matrices,epoch,bits,mode,omitted_arm_root,hidden_surfaces};
+		if (evicted)
+		{
+			std::uint64_t union_mask{};
+			for (const auto& entry : frames)
+				if (entry.object != nullptr) union_mask |= object_bloom_bits(entry.object);
+			object_bloom.store(union_mask, std::memory_order_release);
+		}
+		else if (object != nullptr)
+		{
+			object_bloom.fetch_or(object_bloom_bits(object), std::memory_order_release);
+		}
 	}
 	std::string status()
 	{
@@ -312,7 +336,7 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 			fastfiles::on_pre_unload([] {
 				// The native unload boundary has drained consumers of these borrowed
 				// descriptors. New zones must not exhaust the immutable subset cache.
-				{ const std::lock_guard lock(frames_mutex); frames={};sequence=0; }
+				{ const std::lock_guard lock(frames_mutex); frames={};sequence=0; object_bloom.store(0, std::memory_order_release); }
 				const std::lock_guard lock(variants_mutex);
 			variants.clear();
 				for (auto& v:skin_variants) v.reset();

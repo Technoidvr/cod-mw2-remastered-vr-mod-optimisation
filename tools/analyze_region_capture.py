@@ -65,7 +65,15 @@ def analyze(path, output):
     with path.open('rb') as source, (output / 'lists.csv').open('w', newline='', encoding='utf-8') as lists, \
             (output / 'phases.csv').open('w', newline='', encoding='utf-8') as phases, \
             (output / 'rigid_models.jsonl').open('w', encoding='utf-8') as rigid, \
-            (output / 'surface_budget.csv').open('w', newline='', encoding='utf-8') as budget:
+            (output / 'surface_budget.csv').open('w', newline='', encoding='utf-8') as budget, \
+            (output / 'pairs.csv').open('w', newline='', encoding='utf-8') as pairs:
+        # OptiLord-Lab: one row per owner eye so a slow spot can be classified as
+        # "more draws" (geometry/culling) or "same draws, slower" (stall/driver).
+        pair_writer = csv.writer(pairs)
+        pair_writer.writerow(['second', 'pair', 'eye', 'owner_ms', 'draw_indexed', 'indices',
+                              'us_per_draw', 'marker'])
+        pending_owner_counts = {}
+        last_marker = ''
         list_writer = csv.writer(lists)
         phase_writer = csv.writer(phases)
         budget_writer = csv.writer(budget)
@@ -103,6 +111,7 @@ def analyze(path, output):
                 if ending:
                     bucket[f'draw_indexed{eye}'].append(a)
                     bucket[f'indices{eye}'].append(b)
+                    pending_owner_counts[key] = (a, b)
             elif kind == 1:
                 names = {1: 'present', 2: 'present', 3: 'wait_poses', 4: 'wait_poses',
                          5: 'submit', 6: 'submit', 7: 'conversion', 8: 'conversion',
@@ -147,6 +156,7 @@ def analyze(path, output):
                                   'eye': eye, 'reason': a, 'completed_mask': b})
             elif kind == 9:
                 markers.append({'s': seconds, 'label': {1: 'normal', 2: 'slow', 3: 'visual'}.get(a, str(a))})
+                last_marker = markers[-1]['label']
             elif kind in (10, 11):
                 dropped = max(dropped, a)
                 clean_stop |= kind == 11
@@ -213,10 +223,15 @@ def analyze(path, output):
                     if not stack:
                         del pending[key]
                     duration = (tick - start[0]) * 1000 / frequency
+                    counts = pending_owner_counts.pop(key, None) if kind == 5 else None
                     if duration < 0 or crosses_loss(start[0], tick):
                         excluded += 1
                         continue
                     bucket[name + '_ms'].append(duration)
+                    if counts is not None:
+                        draws, indices = counts
+                        pair_writer.writerow([f'{seconds:.4f}', pair, eye, f'{duration:.4f}', draws, indices,
+                                              f'{duration * 1000 / draws:.3f}' if draws else '', last_marker])
                     if duration >= 33.333 and len(slow) < 20000:
                         slow.append({'s': seconds, 'stage': name, 'pair_or_trace_a': start[1],
                                      'ms': duration, 'origin': {f'{p}:{eye}': v for (p, eye), v in origin.items()}})

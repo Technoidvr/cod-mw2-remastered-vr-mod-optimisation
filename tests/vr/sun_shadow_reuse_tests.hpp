@@ -50,9 +50,25 @@ namespace sun_shadow_reuse_tests
 		check(sun::modified(), "alternate DSV writer was missed");
 		Microsoft::WRL::ComPtr<ID3D11Resource> color_res;
 		color->GetResource(&color_res);
+		context->OMSetRenderTargets(0, nullptr, nullptr);
 		sun::unwatch(); sun::watch(depth, context, color_res.Get()); sun::finish_left();
 		check(sun::watching(reinterpret_cast<std::uintptr_t>(depth), context,
 			reinterpret_cast<std::uintptr_t>(color_res.Get())), "dual-watched sun resources not reported active");
+		Microsoft::WRL::ComPtr<ID3D11Texture2D> other_rt;
+		D3D11_TEXTURE2D_DESC rt_desc{};
+		static_cast<ID3D11Texture2D*>(color_res.Get())->GetDesc(&rt_desc);
+		check(SUCCEEDED(device->CreateTexture2D(&rt_desc, nullptr, &other_rt)), "sun alternate color creation failed");
+		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> other_rtv;
+		check(SUCCEEDED(device->CreateRenderTargetView(other_rt.Get(), nullptr, &other_rtv)), "sun alternate rtv creation failed");
+		ID3D11RenderTargetView* unrelated_rtvs[]{other_rtv.Get()};
+		context->OMSetRenderTargets(1, unrelated_rtvs, nullptr);
+		context->Draw(0, 0);
+		check(!sun::modified(), "unrelated RTV draw wrongly invalidated dual-watched sun image");
+		context->OMSetRenderTargets(1, &color, nullptr);
+		context->Draw(0, 0);
+		check(sun::modified(), "transparent RTV draw was missed under dual watch");
+		context->OMSetRenderTargets(0, nullptr, nullptr);
+		sun::unwatch(); sun::watch(depth, context, color_res.Get()); sun::finish_left();
 		context->ClearRenderTargetView(color, black);
 		check(sun::modified(), "transparent sun target clear was missed under dual watch");
 		Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;

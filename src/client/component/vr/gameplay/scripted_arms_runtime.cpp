@@ -40,8 +40,14 @@ namespace vr::gameplay::scripted_arms
         }
         sequences::view current()
         {
-            if(!alive || !head_pose_bridge::get_status().enabled || !game::CL_IsCgameInitialized())return {};
-            const auto* enabled=game::Dvar_FindVar("vr_independentHands");
+            if(!alive || !head_pose_bridge::is_enabled() || !game::CL_IsCgameInitialized())return {};
+            static std::atomic<const game::dvar_t*> cached_independent_hands{nullptr};
+            const auto* enabled = cached_independent_hands.load(std::memory_order_acquire);
+            if (!enabled)
+            {
+                enabled = game::Dvar_FindVar("vr_independentHands");
+                if (enabled) cached_independent_hands.store(enabled, std::memory_order_release);
+            }
             if(!enabled || !enabled->current.enabled)return {};
             const auto state=sequences::for_player(game::CG_GetPredictedPlayerState(0));
             // The legacy Estate arm-hiding path remains a distinct presentation.

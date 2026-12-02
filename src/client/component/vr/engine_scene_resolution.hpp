@@ -24,6 +24,7 @@ namespace vr::engine_scene_resolution
 	// main-loop video-update boundary may synchronize/rebuild its resources.
 	void install();
 	bool request(extent desired, std::string& error);
+	[[nodiscard]] extent requested_extent() noexcept;
 	bool ready() noexcept;
 	bool accepts_source(extent actual) noexcept;
 	report get_report();

@@ -59,6 +59,9 @@ namespace vr::engine_stereo_draw_indexed
 		std::atomic_bool device_invalidated_during_transaction{};
 		std::atomic<draw_observer> persistent_draw_observer{};
 		std::atomic<draw_copy_observer> copy_observer{};
+		std::atomic_uint32_t active_observer_flags{};
+		constexpr std::uint32_t draw_observer_flag = 1u << 0;
+		constexpr std::uint32_t copy_observer_flag = 1u << 1;
 		report published_report{};
 		thread_local transaction* active_transaction{};
 		thread_local replay_counter* active_replay{};
@@ -277,6 +280,16 @@ namespace vr::engine_stereo_draw_indexed
 				original(context, index_count, start_index_location, base_vertex_location);
 				return;
 			}
+			if (active_observer_flags.load(std::memory_order_relaxed) == 0 &&
+				active_transaction == nullptr && active_replay == nullptr &&
+				!region_capture::enabled() &&
+				!engine_stereo_execution::needs_draw_indexed_observation())
+			{
+				inside_draw = true;
+				original(context, index_count, start_index_location, base_vertex_location);
+				inside_draw = false;
+				return;
+			}
 			const auto observer = persistent_draw_observer.load(std::memory_order_relaxed);
 			const auto copy_candidate = copy_observer.load(std::memory_order_acquire);
 			const auto copy = (copy_candidate != nullptr &&
@@ -334,12 +347,18 @@ namespace vr::engine_stereo_draw_indexed
 
 	void set_draw_observer(const draw_observer observer) noexcept
 	{
+		const std::lock_guard lock(hook_mutex);
 		persistent_draw_observer.store(observer, std::memory_order_release);
+		if (observer != nullptr) active_observer_flags.fetch_or(draw_observer_flag, std::memory_order_release);
+		else active_observer_flags.fetch_and(~draw_observer_flag, std::memory_order_release);
 	}
 
 	void set_draw_copy_observer(const draw_copy_observer observer) noexcept
 	{
+		const std::lock_guard lock(hook_mutex);
 		copy_observer.store(observer, std::memory_order_release);
+		if (observer != nullptr) active_observer_flags.fetch_or(copy_observer_flag, std::memory_order_release);
+		else active_observer_flags.fetch_and(~copy_observer_flag, std::memory_order_release);
 	}
 
 	bool install(ID3D11DeviceContext* const context,

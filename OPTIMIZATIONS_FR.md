@@ -173,3 +173,14 @@ Ce dépôt contient les optimisations de performances (CPU/GPU/Mémoire/D3D11/Op
 - **Modes PIP des lunettes & suppression d'effets redondants (`settings.hpp`, `gameplay/optic_runtime.cpp`, `native_post_aa.cpp`, `engine_stereo_owner_pass.cpp`, `settings-schema.json`, `locales/*.json`)** :
   - Exposition de `vr_scopeRenderMode` (`on`, `thermal_only`, `off`) dans `settings.performance` sur les 9 langues du launcher (`93` paramètres au total) : `thermal_only` bascule les lunettes optiques classiques sur le zoom même-œil sans surcoût CPU tout en préservant les lunettes thermiques natives.
   - Contournement de `native_post_aa` (`select_display_target` / `apply`) et mise à zéro de `ssr_offset` sur `output.auxiliary_record` pour les vues auxiliaires non thermiques.
+
+---
+
+## 14. OptiLord v0.8.0 — Synchro Pose OpenXR, Cadence Tardive, Hot-Paths CPU & Diagnostics A/B
+- **Passage de pose étagé OpenXR (`head_pose_bridge.{hpp,cpp}`, `engine_stereo_bridge.{hpp,cpp}`, `openxr_runtime.cpp`)** :
+  - `queue_prediction(N+1)` n'écrase plus `head_pose_bridge` tant que la paire `N` reste active : `stage_tracking_pose()` met `P(N+1)` en attente jusqu'au basculement effectif dans `engine_stereo_bridge` ou `promote_queued()`, supprimant la désynchronisation ATW / jitter de tête lors des légères baisses de FPS.
+- **Timeout temporel réel sur les frames tardives (`openxr_runtime.cpp`)** :
+  - Avec `SyncInterval = 0` sur le miroir bureau (~0,6 ms/Present), `complete_native()` exige désormais `++prediction_.pending_presents >= 4` **et** un temps écoulé `>= max(50 ms, 4 * predictedDisplayPeriod)` avant d'abandonner une frame monde.
+- **Ombres soleil 1024px & optimisations CPU (`engine_stereo_sun_shadow.cpp`, `engine_stereo_output_merger.{hpp,cpp}`, `map_patches.cpp`, `scheduler.cpp`, `ladder_scene.cpp`, `scripted_sequences.cpp`, `scripted_arms_runtime.cpp`, `mounted_turret.cpp`, `controller_locomotion.hpp`, `controller_component.cpp`)** :
+  - Validation assouplie (`d.Width < tile || d.Height < tile`) débloquant `sun_shadow_reuse` en `1024px` + armement de l'observateur limité aux cibles DSV/RTV0 surveillées.
+  - Suppression des `VirtualProtect` + `FlushInstructionCache` répétitifs dans `map_patches.cpp`, `prepare_frame()` et `head_pose_bridge::is_enabled()` sans verrou, table O(1) `entity_index[4000]` dans `ladder_scene.cpp`, déphasage des boucles `scheduler::loop()` (>= 50 ms), cache des `Dvar_FindVar` sur les hot-paths, tolérance locomotion de `500 ms` sur micro-hitches, et ajout de `pairs.csv` / `compare_region_captures.py` / `LOD_TEST_FR.md`.

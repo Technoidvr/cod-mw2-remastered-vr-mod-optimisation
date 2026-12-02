@@ -15,10 +15,11 @@ namespace vr::gameplay::sequences::body
 		struct binding{const void* object{};game::XModel* model{};weapons::part_mask roots{};int entity{-1};};
 		std::mutex mutex;binding prepared;
 		std::array<binding,4> hidden_entities{};
+		std::atomic_bool has_bindings{false};
 		template<class T>bool read(const void* p,size_t offset,T& out)
 		{return p && utils::native_memory::read_bytes(&out,static_cast<const std::byte*>(p)+offset,sizeof(out));}
 	}
-	void invalidate() noexcept{const std::lock_guard lock(mutex);prepared={};hidden_entities={};}
+	void invalidate() noexcept{const std::lock_guard lock(mutex);prepared={};hidden_entities={};has_bindings.store(false,std::memory_order_release);}
 	void prepare()
 	{
 		const auto story=latest();
@@ -35,7 +36,7 @@ namespace vr::gameplay::sequences::body
 			if(name!="viewbody_tf141_wet" && name!="viewbody_tf141_injured" && name!="weapon_commando_knife" && name!="weapon_commando_knife_bloody" &&
 				!(slot==3 && story.scene==scenario::ending && name=="body_desert_tf141_assault_a"))continue;
 			binding next{object,model,{},entity};for(unsigned b=0;b<bones;++b)next.roots[b/32]|=0x80000000u>>(b%32);
-			const std::lock_guard lock(mutex);hidden_entities[slot]=next;
+			const std::lock_guard lock(mutex);hidden_entities[slot]=next;has_bindings.store(true,std::memory_order_release);
 		}
 		if(!story.hide_body_arms || story.linked_entity<=0 || story.linked_entity>=4000)return;
 		// Client DObj handles are already used by the native viewmodel/hand
@@ -57,10 +58,11 @@ namespace vr::gameplay::sequences::body
 			if(name && std::find(names.begin(),names.end(),name)!=names.end()){next.roots[i/32]|=0x80000000u>>(i%32);++found;}
 		}
 		if(found!=2)return;
-		const std::lock_guard lock(mutex);prepared=next;
+		const std::lock_guard lock(mutex);prepared=next;has_bindings.store(true,std::memory_order_release);
 	}
 	void apply(const void* object,const void* matrices) noexcept
 	{
+		if(!object || !has_bindings.load(std::memory_order_acquire))return;
 		binding value;std::array<binding,4> full;{const std::lock_guard lock(mutex);value=prepared;full=hidden_entities;}
 		const auto story=latest();
 		for(const auto& candidate:full)if(candidate.object==object && object)

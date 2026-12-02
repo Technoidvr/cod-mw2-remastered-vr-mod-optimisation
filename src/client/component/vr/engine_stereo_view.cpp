@@ -263,7 +263,8 @@ namespace vr::engine_stereo_view
 
 	bool derive_culling_union(const void* const natural_slot,
 		const std::array<engine_stereo_bridge::render_config, 2>& configs,
-		culling_union_slot& output,float screen_scope_aspect) noexcept
+		culling_union_slot& output,float screen_scope_aspect,
+		float culling_reference_distance) noexcept
 	{
 		output = {};
 		if (natural_slot == nullptr || !coherent_configs(configs)) return false;
@@ -281,7 +282,10 @@ namespace vr::engine_stereo_view
 		const auto& first = configs[0].eyes[configs[0].view_eye];
 		const auto& second = configs[1].eyes[configs[1].view_eye];
 		output.near_distance_units = reverse_z_scale;
-		output.horizontal_origin_expansion = half_ipd / reverse_z_scale;
+		const auto expansion_distance = (culling_reference_distance > reverse_z_scale &&
+			std::isfinite(culling_reference_distance))
+			? culling_reference_distance : reverse_z_scale;
+		output.horizontal_origin_expansion = half_ipd / expansion_distance;
 		if (!std::isfinite(output.horizontal_origin_expansion) ||
 			output.horizontal_origin_expansion <= 0.0f ||
 			output.horizontal_origin_expansion > 20.0f) return false;

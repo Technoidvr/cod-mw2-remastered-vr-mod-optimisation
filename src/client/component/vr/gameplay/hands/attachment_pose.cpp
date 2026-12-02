@@ -2,6 +2,7 @@
 #include "attachment_pose.hpp"
 #include "../../engine_stereo_view.hpp"
 #include <utils/native_memory.hpp>
+#include <atomic>
 #include <mutex>
 
 namespace vr::gameplay::hands::attachments
@@ -10,6 +11,15 @@ namespace vr::gameplay::hands::attachments
 	{
 		std::mutex mutex;
 		std::array<solved,128> poses{};std::size_t cursor{};
+		std::atomic_uint64_t object_bloom{0};
+		[[nodiscard]] std::uint64_t object_bloom_bits(const std::uintptr_t object) noexcept
+		{
+			auto h = object;
+			h ^= h >> 16;
+			h *= std::uintptr_t{0x9e3779b97f4a7c15ull};
+			h ^= h >> 32;
+			return (1ull << (h & 63u)) | (1ull << ((h >> 6) & 63u));
+		}
 		struct prepared {const void* record{};std::array<float,12> camera{};solved pose{};};
 		std::array<prepared,128> records{};std::size_t record_cursor{};
 		bool matches(const solved& value) noexcept
@@ -28,7 +38,21 @@ namespace vr::gameplay::hands::attachments
 	void publish(const solved& value) noexcept
 	{
 		if (!value.object || !value.matrices || !value.reference || !value.sequence) return;
-		const std::lock_guard lock(mutex);poses[cursor++%poses.size()]=value;
+		const std::lock_guard lock(mutex);
+		auto& slot = poses[cursor++ % poses.size()];
+		const bool evicted = slot.object != 0 && slot.object != value.object;
+		slot = value;
+		if (evicted)
+		{
+			std::uint64_t union_mask{};
+			for (const auto& entry : poses)
+				if (entry.object != 0) union_mask |= object_bloom_bits(entry.object);
+			object_bloom.store(union_mask, std::memory_order_release);
+		}
+		else
+		{
+			object_bloom.fetch_or(object_bloom_bits(value.object), std::memory_order_release);
+		}
 	}
 	void begin_record(const void* record) noexcept
 	{
@@ -37,9 +61,13 @@ namespace vr::gameplay::hands::attachments
 	}
 	solved before_skin(const void* object,const bone* matrices) noexcept
 	{
+		if (!object) return {};
+		const auto id = reinterpret_cast<std::uintptr_t>(object);
+		const auto mask = object_bloom_bits(id);
+		if ((object_bloom.load(std::memory_order_acquire) & mask) != mask) return {};
 		solved found;
 		{const std::lock_guard lock(mutex);for (std::size_t n=0;n<poses.size();++n)
-			{const auto& p=poses[(cursor+poses.size()-1-n)%poses.size()];if (p.object==reinterpret_cast<std::uintptr_t>(object) && p.matrices==reinterpret_cast<std::uintptr_t>(matrices)){found=p;break;}}}
+			{const auto& p=poses[(cursor+poses.size()-1-n)%poses.size()];if (p.object==id && p.matrices==reinterpret_cast<std::uintptr_t>(matrices)){found=p;break;}}}
 		return matches(found) ? found : solved{};
 	}
 	void after_skin(const solved& value,int result,const void* record) noexcept
@@ -61,7 +89,7 @@ namespace vr::gameplay::hands::attachments
 		}
 		return false;
 	}
-	void clear_after_drain() noexcept {const std::lock_guard lock(mutex);poses={};records={};cursor=record_cursor=0;}
+	void clear_after_drain() noexcept {const std::lock_guard lock(mutex);poses={};records={};cursor=record_cursor=0;object_bloom.store(0, std::memory_order_release);}
 	bool for_current(std::uint64_t reference,std::uint64_t lease,solved& out,int knife_hand) noexcept
 	{
 		if(!reference || knife_hand < -1 || knife_hand>1)return false;

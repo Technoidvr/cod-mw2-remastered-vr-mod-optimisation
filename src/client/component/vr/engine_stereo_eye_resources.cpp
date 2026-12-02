@@ -61,7 +61,7 @@ namespace vr::engine_stereo_eye_resources
 		{
 			std::array<target_view_mapping<View>, maximum_target_views> entries{};
 			std::size_t count{};
-			stereo_pointer_index<512> known;
+			stereo_pointer_index<64> known;
 			stereo_pointer_cache<maximum_foreign_views_per_pair> foreign;
 		};
 
@@ -92,6 +92,7 @@ namespace vr::engine_stereo_eye_resources
 			bool auxiliary_complete{};
 			std::uint8_t completed_eye_mask{};
 			std::uint8_t touched_srv_stages{0x3Fu};
+			std::uint8_t inherited_srv_dirty_stages{0x3Fu};
 			failure error{failure::none};
 		};
 
@@ -154,6 +155,8 @@ namespace vr::engine_stereo_eye_resources
 		std::atomic_bool pair_failed{};
 		std::atomic_bool cleanup_quarantined{};
 		std::atomic_bool invalidation_pending{};
+		std::atomic_bool isolation_aborted{};
+		std::atomic_bool external_srv_bind_dirty{true};
 		std::atomic_uint64_t active_pair{};
 		std::atomic_uint32_t active_owner_thread{};
 		std::atomic_uint32_t active_eye{auxiliary_scene::no_view};
@@ -192,6 +195,7 @@ namespace vr::engine_stereo_eye_resources
 		pair_state pair;
 		thread_local thread_pair_token current_pair{};
 		thread_local bool in_state_maintenance{};
+		thread_local ID3D11DeviceContext* tls_isolated_context{};
 
 		struct state_maintenance_scope
 		{
@@ -269,6 +273,7 @@ namespace vr::engine_stereo_eye_resources
 
 		void enter_cleanup_quarantine(const failure reason) noexcept
 		{
+			isolation_aborted.store(true, std::memory_order_release);
 			const auto was_quarantined = cleanup_quarantined.exchange(true,
 				std::memory_order_acq_rel);
 			if (!was_quarantined)
@@ -290,6 +295,7 @@ namespace vr::engine_stereo_eye_resources
 		{
 			cleanup_quarantined.store(false, std::memory_order_release);
 			invalidation_pending.store(false, std::memory_order_release);
+			isolation_aborted.store(false, std::memory_order_release);
 			quarantine_context.store(0, std::memory_order_release);
 			quarantine_generation.store(0, std::memory_order_release);
 			quarantine_pair.store(0, std::memory_order_release);
@@ -300,6 +306,7 @@ namespace vr::engine_stereo_eye_resources
 			const std::uint64_t generation, const std::uint64_t pair_id,
 			const std::uint32_t owner_thread, const failure reason) noexcept
 		{
+			isolation_aborted.store(true, std::memory_order_release);
 			const auto was_quarantined = cleanup_quarantined.exchange(true,
 				std::memory_order_acq_rel);
 			if (!was_quarantined)
@@ -329,6 +336,11 @@ namespace vr::engine_stereo_eye_resources
 
 		[[nodiscard]] bool active_isolated_eye(ID3D11DeviceContext* const context) noexcept
 		{
+			if (tls_isolated_context == context && context != nullptr &&
+				!isolation_aborted.load(std::memory_order_acquire))
+			{
+				return true;
+			}
 			if (current_pair.pair_id == 0 ||
 				!pair_active.load(std::memory_order_acquire) ||
 				cleanup_quarantined.load(std::memory_order_acquire) ||
@@ -416,16 +428,17 @@ namespace vr::engine_stereo_eye_resources
 					last_foreign_clear_epoch;
 		}
 
-		void sync_foreign_caches_on_owner() noexcept
+		[[nodiscard]] bool sync_foreign_caches_on_owner() noexcept
 		{
 			if (!device_view_hooks_installed.load(std::memory_order_acquire))
-				return;
+				return false;
 			const auto observed = view_creation_epoch.load(std::memory_order_acquire);
 			if (observed != last_foreign_clear_epoch)
 			{
 				clear_foreign_caches();
 				last_foreign_clear_epoch = observed;
 			}
+			return true;
 		}
 
 		void publish_watched_resources() noexcept
@@ -521,6 +534,7 @@ namespace vr::engine_stereo_eye_resources
 			if (views == nullptr || view_count == 0) return;
 			if (!owns_pair_on_current_thread())
 			{
+				external_srv_bind_dirty.store(true, std::memory_order_release);
 				post_restore_dirty.store(true, std::memory_order_release);
 				return;
 			}
@@ -531,6 +545,8 @@ namespace vr::engine_stereo_eye_resources
 					(!foreign_ok || !foreign_cached(cache, views[index])))
 				{
 					pair.touched_srv_stages |= srv_stage_mask;
+					pair.inherited_srv_dirty_stages |=
+						srv_stage_mask != 0 ? srv_stage_mask : std::uint8_t{0x3Fu};
 					post_restore_dirty.store(true, std::memory_order_release);
 					return;
 				}
@@ -661,9 +677,8 @@ namespace vr::engine_stereo_eye_resources
 		[[nodiscard]] View* rewrite_admitted_view(target_view_cache<View>& cache,
 			View* const original) noexcept
 		{
-			sync_foreign_caches_on_owner();
-			return rewrite_admitted_view_synced(cache, original,
-				foreign_cache_current());
+			const bool foreign_ok = sync_foreign_caches_on_owner();
+			return rewrite_admitted_view_synced(cache, original, foreign_ok);
 		}
 
 		template <typename View>
@@ -716,16 +731,6 @@ namespace vr::engine_stereo_eye_resources
 			auto* const output = rewrite_view(resources.render_targets, context, original);
 			if (output != original)
 				render_target_replacements.fetch_add(1, std::memory_order_relaxed);
-			return output;
-		}
-
-		[[nodiscard]] ID3D11DepthStencilView* rewrite_depth_stencil(
-			ID3D11DeviceContext* const context,
-			ID3D11DepthStencilView* const original) noexcept
-		{
-			auto* const output = rewrite_view(resources.depth_stencils, context, original);
-			if (output != original)
-				depth_stencil_replacements.fetch_add(1, std::memory_order_relaxed);
 			return output;
 		}
 
@@ -961,11 +966,16 @@ namespace vr::engine_stereo_eye_resources
 			boundary_rebind_attempts.fetch_add(1, std::memory_order_relaxed);
 			if (!active_isolated_eye(context))
 			{
-				if (owns_pair_on_current_thread()) pair.touched_srv_stages = 0x3Fu;
+				if (owns_pair_on_current_thread())
+				{
+					pair.touched_srv_stages = 0x3Fu;
+					pair.inherited_srv_dirty_stages = 0x3Fu;
+				}
+				external_srv_bind_dirty.store(true, std::memory_order_release);
 				boundary_rebind_failures.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
-			sync_foreign_caches_on_owner();
+			(void)sync_foreign_caches_on_owner();
 
 			bool contract_violation{};
 			bool needs_om_rebind{};
@@ -1049,11 +1059,16 @@ namespace vr::engine_stereo_eye_resources
 			}
 			release_views(cs_unordered);
 
+			const std::uint8_t dirty_srv_stages =
+				external_srv_bind_dirty.exchange(false, std::memory_order_acq_rel)
+				? std::uint8_t{0x3Fu} : pair.inherited_srv_dirty_stages;
 			pair.touched_srv_stages = 0;
+			pair.inherited_srv_dirty_stages = 0;
 			std::array<ID3D11ShaderResourceView*,
 				D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> shader_views{};
 			for (std::size_t stage{}; stage < shader_stage_count; ++stage)
 			{
+				if ((dirty_srv_stages & (1u << stage)) == 0) continue;
 				get_shader_resources(stage, context,
 					static_cast<UINT>(shader_views.size()), shader_views.data());
 				const auto count = bound_prefix(shader_views);
@@ -1149,6 +1164,7 @@ namespace vr::engine_stereo_eye_resources
 			// Disable redirection before the inverse setters run. Every view handed to
 			// those setters has already been mapped eye->original above.
 			const state_maintenance_scope maintenance_guard;
+			tls_isolated_context = nullptr;
 			pair.current_eye = auxiliary_scene::no_view;
 			active_eye.store(auxiliary_scene::no_view, std::memory_order_release);
 			if (om_unordered_count != 0)
@@ -1206,6 +1222,7 @@ namespace vr::engine_stereo_eye_resources
 			}
 			release_views(cs_unordered);
 
+			std::uint8_t restored_dirty_stages = pair.inherited_srv_dirty_stages;
 			std::array<ID3D11ShaderResourceView*,
 				D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> shader_views{};
 			for (std::size_t stage{}; stage < shader_stage_count; ++stage)
@@ -1215,12 +1232,20 @@ namespace vr::engine_stereo_eye_resources
 					static_cast<UINT>(shader_views.size()), shader_views.data());
 				const auto count = bound_prefix(shader_views);
 				bool srv_changed{};
+				bool stage_has_original{};
 				for (std::size_t i{}; i < count; ++i)
 				{
 					if (restore_bound_view(resources.shader_resources, shader_views[i]))
 						srv_changed = true;
+					else if (!stage_has_original && shader_views[i] != nullptr &&
+						uses_target_resource(shader_views[i], false))
+						stage_has_original = true;
 					remaining += uses_target_resource(shader_views[i], true) ? 1 : 0;
 				}
+				if (srv_changed || stage_has_original)
+					restored_dirty_stages |= static_cast<std::uint8_t>(1u << stage);
+				else
+					restored_dirty_stages &= static_cast<std::uint8_t>(~(1u << stage));
 				if (count != 0 && srv_changed)
 				{
 					set_shader_resources(stage, context, count, shader_views.data());
@@ -1235,11 +1260,14 @@ namespace vr::engine_stereo_eye_resources
 				std::memory_order_relaxed);
 			if (remaining != 0)
 			{
+				pair.inherited_srv_dirty_stages = 0x3Fu;
+				external_srv_bind_dirty.store(true, std::memory_order_release);
 				post_restore_dirty.store(true, std::memory_order_release);
 				publish_failure(failure::binding_contract);
 				restore_rebind_failures.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
+			pair.inherited_srv_dirty_stages = contract_violation ? std::uint8_t{0x3Fu} : restored_dirty_stages;
 			post_restore_dirty.store(prior_eye != 1 || contract_violation,
 				std::memory_order_release);
 			restore_rebind_completions.fetch_add(1, std::memory_order_relaxed);
@@ -1257,8 +1285,7 @@ namespace vr::engine_stereo_eye_resources
 			local_replacements = 0;
 			if (any_unproven_or_isolated != nullptr)
 				*any_unproven_or_isolated = false;
-			sync_foreign_caches_on_owner();
-			const bool foreign_ok = foreign_cache_current();
+			const bool foreign_ok = sync_foreign_caches_on_owner();
 			for (UINT index{}; index < view_count; ++index)
 			{
 				auto* const original_view = views[index];
@@ -1656,6 +1683,7 @@ namespace vr::engine_stereo_eye_resources
 			{
 				current_pair = {};
 			}
+			tls_isolated_context = nullptr;
 			pair = {};
 			pair_failed.store(false, std::memory_order_release);
 			active_pair.store(0, std::memory_order_release);
@@ -1813,7 +1841,7 @@ namespace vr::engine_stereo_eye_resources
 				expected_generation.store(device_generation, std::memory_order_release);
 			}
 			engine_stereo_output_merger::set_view_rewriters(rewrite_render_target,
-				rewrite_depth_stencil, rewrite_unordered_access);
+				nullptr, rewrite_unordered_access);
 			engine_stereo_resource_ops::set_rewriters(rewrite_resource,
 				rewrite_resource_operation_srv, rewrite_resource_operation_uav);
 			hooks_installed.store(true, std::memory_order_release);
@@ -1962,6 +1990,9 @@ namespace vr::engine_stereo_eye_resources
 		pair.generation = device_generation;
 		pair.owner_thread = GetCurrentThreadId();
 		current_pair = {pair_id, pair.context, device_generation};
+		tls_isolated_context = nullptr;
+		isolation_aborted.store(false, std::memory_order_release);
+		external_srv_bind_dirty.store(true, std::memory_order_release);
 		pair_failed.store(false, std::memory_order_release);
 		active_pair.store(pair_id, std::memory_order_release);
 		active_owner_thread.store(pair.owner_thread, std::memory_order_release);
@@ -2024,6 +2055,11 @@ namespace vr::engine_stereo_eye_resources
 
 	std::uint32_t current_isolated_eye(ID3D11DeviceContext* const context) noexcept
 	{
+		if (tls_isolated_context == context && context != nullptr &&
+			!isolation_aborted.load(std::memory_order_acquire))
+		{
+			return pair.current_eye < 2 ? pair.current_eye : 0xFFFFFFFFu;
+		}
 		if (context != nullptr && active_isolated_eye(context) && pair.current_eye < 2)
 		{
 			return pair.current_eye;
@@ -2084,7 +2120,13 @@ namespace vr::engine_stereo_eye_resources
 		pair.current_eye=auxiliary_scene::view_index;
 		active_eye.store(auxiliary_scene::view_index,std::memory_order_release);
 		post_restore_dirty.store(true,std::memory_order_release);
-		return rebind_inherited_state(context) && !pair.failed;
+		tls_isolated_context = context;
+		if (!rebind_inherited_state(context) || pair.failed)
+		{
+			tls_isolated_context = nullptr;
+			return false;
+		}
+		return true;
 	}
 
 	bool end_auxiliary(const std::uint64_t pair_id) noexcept
@@ -2114,9 +2156,11 @@ namespace vr::engine_stereo_eye_resources
 		pair.current_eye = eye;
 		active_eye.store(eye, std::memory_order_release);
 		post_restore_dirty.store(true, std::memory_order_release);
-		if (!rebind_inherited_state(
-			reinterpret_cast<ID3D11DeviceContext*>(pair.context)))
+		auto* const context = reinterpret_cast<ID3D11DeviceContext*>(pair.context);
+		tls_isolated_context = context;
+		if (!rebind_inherited_state(context))
 		{
+			tls_isolated_context = nullptr;
 			return false;
 		}
 		return !pair.failed;

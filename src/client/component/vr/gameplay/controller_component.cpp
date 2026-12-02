@@ -366,7 +366,10 @@ namespace vr::controllers
 			if (now - last_command > std::chrono::milliseconds(150))
 			{
 				if (local_client==0) gameplay::interaction::command(controller_input::latest_interaction(),false,now);
-				locomotion.reset();driving_locomotion.reset();
+				// A brief frame hitch must not force the player to release a held stick;
+				// the locomotion policy rejects stale samples and disarms on longer stalls.
+				if (now - last_command > std::chrono::milliseconds(500)) locomotion.reset();
+				driving_locomotion.reset();
 				buttons.reset();
 				stance.reset();
 				story_actions.reset();

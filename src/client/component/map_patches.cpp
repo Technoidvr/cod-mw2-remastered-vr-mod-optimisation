@@ -39,13 +39,17 @@ namespace map_patches
 		char child_index, int encoded_node_address, char* p_node_raw, char* p_leaf_raw)
 	{
 		constexpr auto p_address = 0x140766F7F;
-		if (p_tree->unused[0] == leaf_table_version::iw6)
+		const std::uint8_t desired = (p_tree->unused[0] == leaf_table_version::iw6) ? 6u : 7u;
+		static std::atomic<std::uint8_t> patched_value{0};
+		if (patched_value.load(std::memory_order_acquire) != desired)
 		{
-			utils::hook::set<uint8_t>(p_address, 6); // iw6
-		}
-		else
-		{
-			utils::hook::set<uint8_t>(p_address, 7); // s1,h1,h2
+			static std::mutex patch_mutex;
+			const std::lock_guard lock(patch_mutex);
+			if (patched_value.load(std::memory_order_relaxed) != desired)
+			{
+				utils::hook::set<uint8_t>(p_address, desired);
+				patched_value.store(desired, std::memory_order_release);
+			}
 		}
 
 		r_decode_light_grid_block_hook.invoke<void>(p_tree, child_mask, 

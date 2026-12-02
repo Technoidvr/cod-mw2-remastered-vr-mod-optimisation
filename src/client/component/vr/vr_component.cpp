@@ -66,6 +66,7 @@ namespace vr
 		game::dvar_t* vr_render_scale{};
 		game::dvar_t* vr_sharpening{};
 		game::dvar_t* vr_hidden_area_mesh{};
+		game::dvar_t* vr_tight_culling{};
 
 		std::mutex listener_mutex;
 		std::atomic_bool soft_freeze_reported{false};
@@ -143,7 +144,7 @@ namespace vr
 			if (!vr::render_tuning::hidden_area_mesh.load(std::memory_order_relaxed)) return;
 			const auto eye = vr::engine_stereo_eye_resources::current_isolated_eye(context);
 			if (eye >= 2) return;
-			const auto extent = vr::engine_scene_resolution::get_report().requested;
+			const auto extent = vr::engine_scene_resolution::requested_extent();
 			if (extent.width == 0 || extent.height == 0) return;
 			(void)vr::hidden_area_mask::stamp_eye_depth(context, view, eye, extent.width, extent.height);
 		}
@@ -297,6 +298,8 @@ namespace vr
 					render_tuning::sharpening.store(vr_sharpening->current.value, std::memory_order_relaxed);
 				if (vr_hidden_area_mesh)
 					render_tuning::hidden_area_mesh.store(vr_hidden_area_mesh->current.enabled, std::memory_order_relaxed);
+				if (vr_tight_culling)
+					render_tuning::tight_culling.store(vr_tight_culling->current.enabled, std::memory_order_relaxed);
 			}
 		}
 
@@ -845,6 +848,8 @@ namespace vr
 				render_tuning::sharpening.store(vr_sharpening->current.value, std::memory_order_relaxed);
 			if (vr_hidden_area_mesh)
 				render_tuning::hidden_area_mesh.store(vr_hidden_area_mesh->current.enabled, std::memory_order_relaxed);
+			if (vr_tight_culling)
+				render_tuning::tight_culling.store(vr_tight_culling->current.enabled, std::memory_order_relaxed);
 			engine_stereo_bridge::set_swap_eyes(vr_engine_swap_eyes != nullptr &&
 				vr_engine_swap_eyes->current.enabled);
 
@@ -936,6 +941,8 @@ namespace vr
 			vr_hidden_area_mesh = dvars::register_bool(settings::hidden_area_mesh.name,
 				settings::hidden_area_mesh.default_value, game::DVAR_FLAG_SAVED,
 				"Mask invisible peripheral OpenXR lens corners via depth pre-stamp; applies immediately");
+			vr_tight_culling = dvars::register_bool("vr_tightCulling", true, game::DVAR_FLAG_SAVED,
+				"Use tight world-distance stereo culling union instead of near-plane angular bloat");
 			vr_engine_swap_eyes = dvars::register_bool("vr_engineSwapEyes", false, game::DVAR_FLAG_SAVED,
 				"Swap the engine stereo left and right eye assignment; apply with vr_reinit");
 			vr_desktop_fov = dvars::register_float("vr_desktopFov", desktop_mirror::default_horizontal_fov,

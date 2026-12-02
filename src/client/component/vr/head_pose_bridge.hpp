@@ -128,6 +128,11 @@ namespace vr::head_pose_bridge
 	void publish_tracking_pose(const tracking_pose& pose, std::uint64_t sample_id = 0,
 		std::chrono::steady_clock::time_point sampled_at = {},
 		reference_policy reference = reference_policy::allow_recenter) noexcept;
+	void stage_tracking_pose(const tracking_pose& pose, std::uint64_t sample_id,
+		std::chrono::steady_clock::time_point sampled_at = {},
+		reference_policy reference = reference_policy::allow_recenter) noexcept;
+	void promote_staged_pose(std::uint64_t sample_id = 0) noexcept;
+	void clear_staged_pose() noexcept;
 	void request_recenter(bool reset_view=false) noexcept;
 	void invalidate_pose() noexcept;
 	void reset() noexcept;
@@ -151,5 +156,6 @@ namespace vr::head_pose_bridge
 		body_pose::mode equipment_mode = body_pose::mode::inferred) noexcept;
 	[[nodiscard]] bool camera_was_applied() noexcept;
 	[[nodiscard]] bool consume_roomscale_follow(bool stick_active, float& forward_move, float& right_move) noexcept;
+	[[nodiscard]] bool is_enabled() noexcept;
 	[[nodiscard]] status get_status() noexcept;
 }

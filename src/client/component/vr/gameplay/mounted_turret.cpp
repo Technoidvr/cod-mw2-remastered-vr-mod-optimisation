@@ -539,16 +539,21 @@ namespace vr::gameplay::mounted
 		std::copy(seat.begin(),seat.end(),origin);std::memcpy(axis,basis.data(),sizeof(basis));return view;
 	}
 	bool owns_model(const void* object) noexcept
-	{return installed && alive && head_pose_bridge::get_status().enabled && game::CL_IsCgameInitialized() && mounted_model(object).profile;}
+	{
+		if(!object || !installed || !alive)return false;
+		const unsigned count=read<std::uint8_t>(object,0xf);
+		if(count<2 || count>3)return false;
+		return head_pose_bridge::is_enabled() && game::CL_IsCgameInitialized() && mounted_model(object).profile;
+	}
 	bool owns_hands(const void* object) noexcept
 	{
-		if (!installed || !alive || !head_pose_bridge::get_status().enabled || !game::CL_IsCgameInitialized()) return false;
+		if (!object || !installed || !alive || !head_pose_bridge::is_enabled() || !game::CL_IsCgameInitialized()) return false;
 		const auto* ps=game::CG_GetPredictedPlayerState(0);
-		const auto assembly=mounted_model(object);
-		if (!ps || !assembly.profile || !attached(ps->e_flags,assembly.profile->kind)) return false;
+		if (!ps || (!attached(ps->e_flags,mount_kind::suburban) && !attached(ps->e_flags,mount_kind::blackhawk))) return false;
 		const int entity=read<std::uint16_t>(ps,0x1e);
-		return entity>0 && entity<4000 && object &&
-			object==vr::h2::sp::client_entity_dobj(entity,0);
+		if (entity<=0 || entity>=4000 || object!=vr::h2::sp::client_entity_dobj(entity,0)) return false;
+		const auto assembly=mounted_model(object);
+		return assembly.profile && attached(ps->e_flags,assembly.profile->kind);
 	}
 	void apply_pose(void* object,bool rebuilt) noexcept
 	{

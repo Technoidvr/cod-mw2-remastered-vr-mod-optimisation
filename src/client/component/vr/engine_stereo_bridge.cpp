@@ -3,6 +3,7 @@
 #include "engine_stereo_bridge.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <mutex>
 
@@ -42,6 +43,7 @@ namespace vr::engine_stereo_bridge
 		} next_family;
 		bool published_taken{};
 		std::uint64_t deferred_families{}, promoted_families{};
+		std::atomic<void(*)(std::uint64_t) noexcept> family_promoted_observer{};
 		std::uint32_t published_eye_mask{};
 		std::uint64_t stereo_frames{};
 		std::uint64_t coherent_stereo_pairs{};
@@ -235,29 +237,67 @@ namespace vr::engine_stereo_bridge
 
 	void invalidate_views_for(const std::uint64_t frame_id) noexcept
 	{
-		const std::lock_guard lock(state_mutex);
-		if (next_family.valid && next_family.frame_id == frame_id)
-			next_family = {};
-		if (published_frame_id == frame_id)
+		std::uint64_t promoted_id{};
 		{
-			invalidate_views_locked();
-			published_taken = false;
-			promote_next_locked();
+			const std::lock_guard lock(state_mutex);
+			if (next_family.valid && next_family.frame_id == frame_id)
+				next_family = {};
+			if (published_frame_id == frame_id)
+			{
+				invalidate_views_locked();
+				published_taken = false;
+				promote_next_locked();
+				if (views_available && published_frame_id != 0)
+					promoted_id = published_frame_id;
+			}
+		}
+		if (promoted_id != 0)
+		{
+			if (auto* const observer = family_promoted_observer.load(std::memory_order_acquire))
+				observer(promoted_id);
 		}
 	}
 
 	bool take_view_family_for_frontend(std::array<render_config, 2>& output) noexcept
 	{
+		std::uint64_t notify_id{};
+		bool ok = false;
+		{
+			const std::lock_guard lock(state_mutex);
+			// Never advance while the backend is between the two eyes of the current one.
+			if (published_taken && next_family.valid &&
+				(published_eye_mask == 0 || published_eye_mask == 0x3u))
+			{
+				promote_next_locked();
+				if (views_available && published_frame_id != 0)
+					notify_id = published_frame_id;
+			}
+			if (published_taken && !next_family.valid && published_eye_mask == 0x3u)
+				return false;
+			if (!snapshot_render_configs_locked(output)) return false;
+			published_taken = true;
+			// Once the current family is taken, any queued family becomes the active pose for the next frontend.
+			if (next_family.valid)
+				notify_id = next_family.frame_id;
+			ok = true;
+		}
+		if (ok && notify_id != 0)
+		{
+			if (auto* const observer = family_promoted_observer.load(std::memory_order_acquire))
+				observer(notify_id);
+		}
+		return ok;
+	}
+
+	std::uint64_t current_published_frame_id() noexcept
+	{
 		const std::lock_guard lock(state_mutex);
-		// Never advance while the backend is between the two eyes of the current one.
-		if (published_taken && next_family.valid &&
-			(published_eye_mask == 0 || published_eye_mask == 0x3u))
-			promote_next_locked();
-		if (published_taken && !next_family.valid && published_eye_mask == 0x3u)
-			return false;
-		if (!snapshot_render_configs_locked(output)) return false;
-		published_taken = true;
-		return true;
+		return views_available ? published_frame_id : 0;
+	}
+
+	void set_family_promoted_observer(void(*observer)(std::uint64_t frame_id) noexcept) noexcept
+	{
+		family_promoted_observer.store(observer, std::memory_order_release);
 	}
 
 	std::array<std::uint64_t, 2> family_queue_counters() noexcept

@@ -144,6 +144,27 @@ int main()
 	input.focused = true;
 	input.move = {0, 1};
 	check(!read().active, "focus resume needs neutral");
+	{
+		// A frame/input hitch up to half a second keeps a held stick moving.
+		locomotion hitch;
+		frame held{};
+		held.focused = held.move_active = held.turn_active = true;
+		held.sequence = held.reference_generation = 1;
+		held.sampled_at = now;
+		(void)hitch.consume(held, true, 0.2f, {}, now);
+		held.move = {0, 1};
+		check(hitch.consume(held, true, 0.2f, {}, now).forward > 0.99f, "held forward before hitch");
+		const auto t1 = now + std::chrono::milliseconds(400);
+		held.sampled_at = t1; held.sequence = 2;
+		check(hitch.consume(held, true, 0.2f, {}, t1).forward > 0.99f, "400 ms command gap keeps held movement");
+		const auto t2 = t1 + std::chrono::milliseconds(300);
+		check(!hitch.consume(held, true, 0.2f, {}, t2).active, "stale sample during a hitch moves nothing");
+		held.sampled_at = t2; held.sequence = 3;
+		check(hitch.consume(held, true, 0.2f, {}, t2).forward > 0.99f, "fresh sample after a hitch resumes without neutral");
+		const auto t3 = t2 + std::chrono::milliseconds(1500);
+		held.sampled_at = t3; held.sequence = 4;
+		check(!hitch.consume(held, true, 0.2f, {}, t3).active, "a stall longer than half a second still requires neutral");
+	}
 	// Smooth turning integrates command time, not publication count or render FPS.
 	for (const auto rate : {30, 72, 90, 120, 144})
 	{
