@@ -4,6 +4,28 @@ All notable changes in **OptiLord** (maintained by **TechnoidVR**, based on **Ov
 
 ---
 
+## [0.8.1] — OptiLord (Riot Shield Defense & CheyTac M200 Bolt-Locking Fixes)
+
+### Riot Shield Defense, Occlusion Tolerance & Bash Thresholds
+- **Bypass Player-AABB Fraction Race (`native_shield.cpp`, `shield_trace.hpp`, `shield_tests.hpp`)**:
+  - Added `trace_limit()` extending the search bound by up to `+44` units past `g_entities[0]` (`!outgoing && original && result->type == 1 && result->entity == 0`) so bullets hitting the front face of the player's oversized 30×30 native collider still reach a shield held inside it, with a `G_TraceCapsule` world-wall check preventing protection through solid geometry.
+  - Applied the same `+44`-unit extension with world-wall verification in `cone_damage()` for enemy shotgun spread.
+- **Survive Optical HMD Occlusion (`native_shield.cpp`, `shield_trace.hpp`)**:
+  - Switched `collide()` to `controller_input::latest()` and dropped the unused `input.aim[hand].valid` requirement in `pose_usable()`, preventing brief optical controller occlusion near the headset from silently disabling a visibly held shield.
+- **More Responsive Shield Bash (`melee_motion.hpp`)**:
+  - Lowered `tool::shield` bash thresholds from `3.0 m/s` / `0.10 m` to `1.9 m/s` / `0.07 m`.
+
+### CheyTac M200 / Intervention Bolt-Locking Ergonomics
+- **Fluid Corner-Turn Locking & Wider Forward Snap (`rotating_bolt_gesture.hpp`, `manual_bolt.hpp`, `manual_bolt_tests.hpp`)**:
+  - Widened the forward arrival snap from `0.015` to `0.055` (~1.27 cm), updated `out.travel` before evaluating downward rotation, and allowed single-step corner transitions in `manual_bolt::move()` from `s.travel <= 0.10` while keeping chambering (`live = true`) intact.
+- **Outward Drift Compensation & Closing Detent (`rotating_bolt_gesture.hpp`)**:
+  - Scaled angular increment by `clamp(min(ra, rb) / 0.105f, 1.0f, 2.0f)` so outward hand drift (`~20 cm` from pivot) closes reliably, widened the closing detent from `0.04` to `0.12`, and lowered `release_motion::minimum_release_speed` from `0.25` to `0.18 m/s`.
+- **Release-Frame Completion Fix (`physical_reload_gesture.hpp`)**:
+  - Evaluated `rotating_bolt::project()` first on `!trigger.down` and committed `{0, 0}` unconditionally when the bolt reaches the closed detent (`projected.travel == 0 && projected.lift == 0`), fixing slow release-frame locks; updated `released.travel` / `released.returned` for release assist.
+- Bumped `version.json`, installer metadata (`optilord_installer.{cpp,rc,manifest}`), `CHANGELOG.md`, and `README.md` to **`0.8.1`**.
+
+---
+
 ## [0.8.0] — OptiLord (OpenXR Pose-Sync & Late-Frame Fixes, CPU Hot-Path Relief, 1024px Sun Shadow Reuse & A/B Diagnostics)
 
 ### OpenXR Head-Tracking Sync & Late World-Frame Stability (`v0.8.0`)

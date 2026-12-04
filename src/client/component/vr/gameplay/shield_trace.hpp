@@ -26,7 +26,14 @@ namespace vr::gameplay::weapons::shield
    actual.rear==expected.rear && actual.support==expected.support && actual.rear_revision==expected.rear_revision &&
    sequence && sequence<=input.sequence && reference==input.reference_generation && now>=at && now-at<=std::chrono::milliseconds(150) &&
    input.focused && !input.orientation_settling && now>=input.sampled_at && now-input.sampled_at<=std::chrono::milliseconds(150) &&
-   input.grip[unsigned(hand)].valid && input.aim[unsigned(hand)].valid;
+   input.grip[unsigned(hand)].valid;
+ }
+ inline float trace_limit(hands::vec start,hands::vec end,float native_fraction,bool hit_local_player) noexcept
+ {
+  if(!hit_local_player || !std::isfinite(native_fraction) || native_fraction<=0.f || native_fraction>=1.f)
+   return native_fraction;
+  const float seg_len=hands::length(hands::sub(end,start));
+  return std::isfinite(seg_len) && seg_len>1.f ? std::min(1.f,native_fraction+44.f/seg_len) : native_fraction;
  }
  class trace_stamps
  {

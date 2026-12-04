@@ -173,7 +173,11 @@ namespace shield_tests
   ++input.reference_generation;check(!fresh(owner,frame.sampled_at),"recenter invalidates defense pose");--input.reference_generation;
   input.orientation_settling=true;check(!fresh(owner,frame.sampled_at),"tracking jump settling suspends shield");input.orientation_settling=false;
   input.grip[0].valid=false;check(!fresh(owner,frame.sampled_at),"lost holding-hand tracking suspends shield");input.grip[0].valid=true;
+  input.aim[0].valid=false;check(fresh(owner,frame.sampled_at),"aim occlusion alone does not disable visibly held shield");input.aim[0].valid=true;
   input.focused=false;check(!fresh(owner,frame.sampled_at),"focus loss cannot retain protection");
+  check(shield::trace_limit({100,0,0},{0,0,0},.5f,false)==.5f,"non-player wall hit retains exact native fraction");
+  check(std::abs(shield::trace_limit({100,0,0},{0,0,0},.5f,true)-.94f)<.001f,"local-player AABB hit extends limit past player collider to reach interior shield");
+  check(shield::trace_limit({100,0,0},{50,0,0},.5f,true)==1.f,"extended shield trace limit clamps cleanly to segment end");
   std::array<std::uint8_t,24> priorities;priorities.fill(5);const auto original_priorities=priorities;
   const auto filtered=shield::without_shield(priorities);
   check(priorities==original_priorities && filtered[19]==0,"native part priorities copied, never mutated");

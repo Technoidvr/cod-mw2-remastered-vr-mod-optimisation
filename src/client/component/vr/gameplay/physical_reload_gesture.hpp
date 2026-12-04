@@ -491,15 +491,25 @@ namespace vr::gameplay::weapons::physical_reload
 					if(!trigger.down)
 					{
 						slide_held_=false;decision_="manual bolt released; position retained";
-						// Include the final physical sample in the angle gate; release can
-						// arrive on the same input as crossing into the assisted range.
-						auto released=s.bolt;
-						released.lift=rotating_bolt::project(*p.manual_bolt,s.bolt,slide_start_,g.bolt_hand).lift;
-						if(s.bolt.lift>0 && bolt_release_.completes(*p.manual_bolt,released,input.sampled_at))
+						// Include the final physical sample on release so either reaching the
+						// detent slowly or flicking into the assisted range completes the lock.
+						const auto projected=rotating_bolt::project(*p.manual_bolt,s.bolt,slide_start_,g.bolt_hand);
+						if(projected.travel==0 && projected.lift==0 && (s.bolt.lift>0 || s.bolt.travel>0))
 						{
 							const auto tx=mechanics::plan(rules,s,{mechanics::operation::move_bolt,s.weapon,s.instance_generation,
 								s.revision,owner.holding_hand(),offhand,{0,0}});
-							if(tx && commit(tx)){s=tx.next;decision_="manual bolt release assisted lock";}
+							if(tx && commit(tx)){s=tx.next;travel_=0;decision_="manual bolt locked on release";}
+							return;
+						}
+						auto released=s.bolt;
+						if(projected.travel==0 && s.bolt.travel>0 && s.bolt.travel<=.10f)
+						{ released.travel=0; released.returned=true; }
+						released.lift=projected.lift;
+						if((s.bolt.lift>0 || s.bolt.travel>0) && bolt_release_.completes(*p.manual_bolt,released,input.sampled_at))
+						{
+							const auto tx=mechanics::plan(rules,s,{mechanics::operation::move_bolt,s.weapon,s.instance_generation,
+								s.revision,owner.holding_hand(),offhand,{0,0}});
+							if(tx && commit(tx)){s=tx.next;travel_=0;decision_="manual bolt release assisted lock";}
 							else decision_="manual bolt assisted lock rejected";
 						}
 						return;

@@ -55,7 +55,7 @@ namespace vr::gameplay::weapons::manual_bolt
 	inline bool move(state& s, bool& live, int& magazine, bool inserted, target t, event& feedback, int& spent) noexcept
 	{
 		if (!valid(s, live) || !std::isfinite(t.lift) || !std::isfinite(t.travel) || t.lift < 0 || t.lift > 1 ||
-		    t.travel < 0 || t.travel > 1 || (t.travel > 0 && t.lift != 1) || (s.travel > 0 && t.lift != 1) ||
+		    t.travel < 0 || t.travel > 1 || (t.travel > 0 && t.lift != 1) || (s.travel > .10f && t.lift != 1) ||
 		    (s.lift != 1 && t.travel != s.travel))
 			return false;
 		if (s.lift == t.lift && s.travel == t.travel)

@@ -175,6 +175,53 @@ namespace manual_bolt_tests
 			check(!f.control.slide_held(),"M200 release always ends the hand lease");
 			const auto attempts=f.attempts;f.step();check(f.attempts==attempts,"M200 release assist cannot retry without a new grasp");
 		}
+		{
+			// Fluid push-and-lock corner turn from near-closed travel (4% stroke) + slow release detent.
+			Fixture f(&definition);
+			prepare(f);
+			motion_step(f, 1, 0);
+			motion_step(f, 1, 1);
+			motion_step(f, 1, .3f);
+			motion_step(f, 1, .06f);
+			check(f.state.bolt.lift == 1 && f.state.bolt.travel <= .10f, "M200 near-closed bolt holds lifted before corner turn");
+			motion_step(f, 0, 0);
+			check(f.state.bolt.travel == 0 && f.state.bolt.lift == 0 && m::ready(*f.rules, f.state),
+			    "M200 fluid corner turn from near-closed forward travel locks and feeds live round");
+		}
+		{
+			// Slow release on closing detent (< 12% lift) commits lock without fast release velocity.
+			Fixture f(&definition);
+			prepare(f);
+			motion_step(f, 1, 0);
+			motion_step(f, 1, 1);
+			motion_step(f, 1, 0);
+			motion_step(f, .16f, 0);
+			for (int i = 0; i < 5; ++i) f.step();
+			f.geometry.bolt_hand = pose(.10f, 0);
+			f.trigger(false);
+			check(f.state.bolt.lift == 0 && f.state.bolt.travel == 0 && m::ready(*f.rules, f.state),
+			    "M200 slow release across lock detent commits closed bolt unconditionally");
+		}
+		{
+			// Outward diagonal sweep (20 cm radius in YZ) compensates arm drift and closes reliably.
+			Fixture f(&definition);
+			prepare(f);
+			const auto wide_pose = [&](float lift) {
+				const float angle = motion.radians * lift;
+				return vr::gameplay::hands::vec{motion.pivot[0],
+				    motion.pivot[1] - .20f * std::cos(angle), motion.pivot[2] - .20f * std::sin(angle)};
+			};
+			motion_step(f, 1, 0);
+			f.geometry.bolt_hand = wide_pose(1.f);
+			f.step();
+			f.geometry.bolt_hand = wide_pose(.45f);
+			f.step();
+			f.geometry.bolt_hand = wide_pose(.05f);
+			f.step();
+			f.trigger(false);
+			check(f.state.bolt.lift == 0 && m::ready(*f.rules, f.state),
+			    "M200 outward hand drift still reaches full lock without stranding partially open");
+		}
 		// Deterministic adversarial operation ordering: transactional rejection cannot
 		// change the ledger, and every accepted transition conserves live ammunition.
 		{

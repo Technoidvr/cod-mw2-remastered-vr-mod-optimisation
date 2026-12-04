@@ -10,9 +10,9 @@ namespace vr::gameplay::melee
 	inline constexpr bool bladed(tool kind) noexcept {return kind==tool::knife || kind==tool::pickaxe;}
 	inline constexpr auto cooldown=std::chrono::milliseconds(400);
 	inline constexpr float minimum_speed(tool kind) noexcept
-	{return bladed(kind) ? 1.f : kind==tool::fist ? 2.8f : kind==tool::firearm ? 3.5f : 3.f;}
+	{return bladed(kind) ? 1.f : kind==tool::shield ? 1.9f : kind==tool::fist ? 2.8f : 3.5f;}
 	inline constexpr float minimum_travel(tool kind) noexcept
-	{return bladed(kind) ? .04f : kind==tool::fist ? .08f : kind==tool::firearm ? .12f : .10f;}
+	{return bladed(kind) ? .04f : kind==tool::shield ? .07f : kind==tool::fist ? .08f : .12f;}
 	inline int scaled_damage(int native,tool kind,bool boosted=false,int tactical_knife=0) noexcept
 	{
 		if(native<=0 || native>100000)return 0;

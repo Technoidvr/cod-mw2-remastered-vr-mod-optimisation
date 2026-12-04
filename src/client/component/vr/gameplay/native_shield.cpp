@@ -62,7 +62,7 @@ namespace vr::gameplay::weapons::shield
   interception collide(hands::vec start,hands::vec end,float limit,bool outgoing)
   {
    ++queries;
-   const auto input=controller_input::latest_interaction();const auto now=controller_input::clock::now();
+   const auto input=controller_input::latest();const auto now=controller_input::clock::now();
    const auto tracking=head_pose_bridge::get_status();
    if(!tracking.enabled || !tracking.pose_available || tracking.recenter_pending || tracking.recenter_count!=input.reference_generation ||
     !input.focused || input.orientation_settling || !input.sequence || now<input.sampled_at || now-input.sampled_at>150ms)return {};
@@ -101,8 +101,16 @@ namespace vr::gameplay::weapons::shield
    const bool original=next(parameters,weapon,alternate,attacker,result,surface);
    if(!managed || !parameters || !result)return original;
    const bool outgoing=attacker==&game::g_entities[0] || parameters->shooter==0;
-   const auto [nearest,owner]=collide(parameters->start,parameters->end,result->fraction,outgoing);
+   const bool hit_player=!outgoing && original && result->type==1 && result->entity==0;
+   const float limit=trace_limit(parameters->start,parameters->end,result->fraction,hit_player);
+   const auto [nearest,owner]=collide(parameters->start,parameters->end,limit,outgoing);
    if(!nearest.valid)return original;
+   if(hit_player && nearest.fraction>=result->fraction)
+   {
+    game::trace_t wall{};game::Bounds point{};
+    game::G_TraceCapsule(&wall,result->position.data(),nearest.point.data(),&point,0,0x280e831);
+    if(wall.fraction<1.f)return original;
+   }
    *result={};result->fraction=nearest.fraction;result->normal=nearest.normal;result->surface=0x1d00000;
    result->type=1;result->entity=0;result->target=&game::g_entities[0];result->location=19;
    result->position=nearest.point;result->surface_type=29;
@@ -137,9 +145,17 @@ namespace vr::gameplay::weapons::shield
     if(point==reinterpret_cast<const float*>(packet+offsetof(bullet_parameters,end)) &&
      read(packet,0,ray) && ray.means==int(means))
     {
-     const auto [hit,owner]=collide(ray.start,ray.end,1,false);
+     const auto extended_end=hands::add(ray.end,hands::scale(ray.direction,44.f));
+     const auto [hit,owner]=collide(ray.start,extended_end,1.f,false);
      if(hit.valid)
      {
+      if(hands::dot(hands::sub(hit.point,ray.end),ray.direction)>0.f)
+      {
+       game::trace_t wall{};game::Bounds bounds{};
+       game::G_TraceCapsule(&wall,ray.end.data(),hit.point.data(),&bounds,0,0x280e831);
+       if(wall.fraction<1.f)return utils::hook::invoke<void>(0x1404bd2e0,target,inflictor,attacker,direction,point,amount,flags,
+        means,weapon,alternate,surface,location,model,part);
+      }
       ++cone_blocks;
       impact(owner,hit.point,hit.normal,ray.start,weapon.data,alternate,int(ray.shooter),true);
       return;

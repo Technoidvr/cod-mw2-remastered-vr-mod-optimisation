@@ -36,21 +36,25 @@ namespace vr::gameplay::weapons::rotating_bolt
 		for (float x : current)
 			if (!std::isfinite(x))
 				return out;
+		if (s.lift == 1)
+		{
+			out.travel = std::clamp(s.travel + (previous[0] - current[0]) / p.stroke, 0.f, 1.f);
+			if (out.travel < .055f)
+				out.travel = 0;
+		}
 		const auto a = hands::sub(previous, p.pivot), b = hands::sub(current, p.pivot);
-		if (s.travel == 0 && std::hypot(a[1], a[2]) > .015f && std::hypot(b[1], b[2]) > .015f)
+		const float ra = std::hypot(a[1], a[2]), rb = std::hypot(b[1], b[2]);
+		if (out.travel == 0 && s.travel <= .10f && ra > .015f && rb > .015f)
 		{
 			const auto angle = std::atan2(a[1] * b[2] - a[2] * b[1], a[1] * b[1] + a[2] * b[2]);
-			out.lift = std::clamp(s.lift + angle / p.radians, 0.f, 1.f);
-			if (out.lift < .04f)
+			constexpr float nominal_radius = .105f;
+			const float arm_scale = std::clamp(std::min(ra, rb) / nominal_radius, 1.f, 2.f);
+			const float delta_lift = (angle * arm_scale) / p.radians;
+			out.lift = std::clamp(s.lift + delta_lift, 0.f, 1.f);
+			if (out.lift < (delta_lift < 0 ? .12f : .04f))
 				out.lift = 0;
 			if (out.lift > .96f)
 				out.lift = 1;
-		}
-		if (s.lift == 1 && out.lift == 1)
-		{
-			out.travel = std::clamp(s.travel + (previous[0] - current[0]) / p.stroke, 0.f, 1.f);
-			if (out.travel < .015f)
-				out.travel = 0;
 		}
 		return out;
 	}
@@ -72,7 +76,7 @@ namespace vr::gameplay::weapons::rotating_bolt
 		bool valid_{};
 	public:
 		inline static constexpr float maximum_remaining_radians=40.f*3.14159265359f/180.f;
-		inline static constexpr float minimum_release_speed=.25f; // metres/second at the handle contact
+		inline static constexpr float minimum_release_speed=.18f; // metres/second at the handle contact
 		void begin(hands::vec contact,clock::time_point now) noexcept
 		{*this={};previous_=contact;at_=now;valid_=true;}
 		void sample(hands::vec contact,clock::time_point now) noexcept
