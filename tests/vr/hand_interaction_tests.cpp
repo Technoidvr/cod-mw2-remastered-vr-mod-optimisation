@@ -176,6 +176,8 @@ int main()
 		}
 		const auto closed=hi::shared_slider(rest,axis,length(add(rest,scale(axis,stroke))),start,start,stroke,stroke,.12f,.25f);
 		check(closed.valid && closed.travel<.00001f,"open foregrip closes through the same length constraint");
+		const auto pulled_close=hi::shared_slider(rest,axis,start,start,.035f,0,stroke,.35f,.5f);
+		check(pulled_close.valid && pulled_close.travel==0.f,"pulling support slightly closer clamps closed instead of breaking off an empty tube");
 		check(!hi::shared_slider(rest,axis,start,start,start+.6f,0,stroke,.12f,.25f).valid,"tracking jump cannot create a mechanical stroke");
 		check(!hi::shared_slider({0,1,0},axis,start,start,start,0,stroke,.12f,.25f).valid,"ambiguous perpendicular layout is explicitly rejected");
 	}

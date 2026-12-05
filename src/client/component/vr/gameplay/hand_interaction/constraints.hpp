@@ -17,8 +17,8 @@ namespace vr::gameplay::hand_interaction
 		const float along=hands::dot(rest,axis);if(along<.03f)return {}; // Non-monotonic/backward layouts need another constraint.
 		const float radius=hands::length(hands::add(rest,hands::scale(axis,initial)))+distance-start_distance;
 		const float squared=radius*radius-(hands::dot(rest,rest)-along*along);
-		if(radius<=0 || squared<0)return {};
-		const float travel=std::sqrt(squared)-along;
+		if(radius<=0 || (squared<0 && (start_distance-distance)>breakaway))return {};
+		const float travel=squared>=0 ? (std::sqrt(squared)-along) : 0.f;
 		if(travel < -breakaway || travel > stroke+breakaway)return {};
 		return {true,std::clamp(travel,0.f,stroke)};
 	}

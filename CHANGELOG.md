@@ -4,6 +4,21 @@ All notable changes in **OptiLord** (maintained by **TechnoidVR**, based on **Ov
 
 ---
 
+## [0.8.2] — OptiLord (Underbarrel Grenade Launcher Left-Hand Retention Fix)
+
+### Underbarrel Support-Hand Retention (M203 / GP-25 / Masterkey)
+- **Honor `vr_supportGripLock` Across Underbarrel Grips (`underbarrel_runtime.cpp`)**:
+  - Reads `vr_supportGripLock` (`true` by default) and skips spatial/angular breakaway drops while Grip remains maintained on `lease::firing` (M203 trigger grip), `lease::support` (M203, GP-25, Masterkey), and Grip-held `lease::action`.
+- **Support `vr_weaponGripMode = toggle` (`underbarrel_runtime.cpp`, `weapon_carry_runtime.cpp`)**:
+  - Removed `owns_support` hands from `mechanical_hands` in `toggle_grip_owners()` so Toggle-grip users no longer drop the left hand on Grip button-up, and handled Grip toggle on/off cleanly inside `underbarrel::tick()` and `settle_interactions()`.
+- **Tracking Blip, Hitch & Pause Resilience (`underbarrel_runtime.cpp`)**:
+  - Added `suspend_grip()` + `needs_rebase` (replaces destructive `interrupt()` in `suspend()` and `!usable`) and preserved offhand grip across `synchronize_grip_binding()`, rebasing stroke without calling `carry::release_support()`.
+- **Empty M203 `shared_slider()` Clamp (`hand_interaction/constraints.hpp`, `hand_interaction_tests.cpp`)**:
+  - Clamps `travel` to `0.f` when pulling the support hand slightly closer than `perp` within `breakaway` instead of rejecting with `valid = false`.
+- Bumped `version.json`, installer metadata (`optilord_installer.{cpp,rc,manifest}`), `CHANGELOG.md`, and `README.md` to **`0.8.2`**.
+
+---
+
 ## [0.8.1] — OptiLord (Riot Shield Defense & CheyTac M200 Bolt-Locking Fixes)
 
 ### Riot Shield Defense, Occlusion Tolerance & Bash Thresholds

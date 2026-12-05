@@ -41,8 +41,20 @@ namespace vr::gameplay::weapons::underbarrel
 		}
 		std::atomic_bool installed{},alive{true};
 		game::dvar_t* smart_ammo_selection{};
+		game::dvar_t* grip_mode_dvar{};
+		game::dvar_t* support_grip_lock_dvar{};
 		bool smart_supply_enabled()noexcept
 		{return smart_ammo_selection ? smart_ammo_selection->current.enabled : settings::smart_ammo_selection.default_value;}
+		bool toggle_grip_enabled()noexcept
+		{
+			if (!grip_mode_dvar) grip_mode_dvar = game::Dvar_FindVar(settings::weapon_grip_mode.name);
+			return grip_mode_dvar && grip_mode_dvar->current.integer == 1;
+		}
+		bool support_lock_enabled()noexcept
+		{
+			if (!support_grip_lock_dvar) support_grip_lock_dvar = game::Dvar_FindVar(settings::support_grip_lock.name);
+			return support_grip_lock_dvar ? support_grip_lock_dvar->current.enabled : settings::support_grip_lock.default_value;
+		}
 		std::mutex publication;
 		instance_cache<scene,15> scenes;
 		instance_cache<presentation,143> views;
@@ -65,6 +77,7 @@ namespace vr::gameplay::weapons::underbarrel
 			controller_input::consumer_continuity continuity;
 			std::uint64_t input_continuity{};
 			controller_input::digital_action acquired_grip{};
+			bool needs_rebase{};
 		};
 		instance_cache<record,143> records;const void* player{};std::uint64_t timeline{};int command_time{};
 		std::uint64_t shots{},commits{},rejected{};const char* reason{"waiting for supported assembly"};
@@ -139,9 +152,23 @@ namespace vr::gameplay::weapons::underbarrel
 		}
 		bool interrupt(record& r)noexcept
 		{
-			r.view.grip=lease::none;r.view.motion={};r.sequence=0;r.insertion_armed=false;
+			r.view.grip=lease::none;r.view.motion={};r.sequence=0;r.insertion_armed=false;r.needs_rebase=false;
 			r.view.maintained = hand_interaction::button::grip;
 			const bool ok=!r.view.ammo.held || apply(r,operation::cleanup);publish(r);return ok;
+		}
+		bool suspend_grip(record& r)noexcept
+		{
+			if (r.view.owns_support && r.view.grip != lease::none && r.view.maintained == hand_interaction::button::grip)
+			{
+				r.view.motion = {};
+				r.sequence = 0;
+				r.insertion_armed = false;
+				r.needs_rebase = true;
+				const bool ok = !r.view.ammo.held || apply(r, operation::cleanup);
+				publish(r);
+				return ok;
+			}
+			return interrupt(r);
 		}
 		bool prepare_transfer_ammunition(record& module) noexcept
 		{
@@ -179,10 +206,19 @@ namespace vr::gameplay::weapons::underbarrel
 			const bool retain_grip = control_changed && !assembly_changed && !tracking_changed &&
 			                         !discontinuity && !older_input &&
 			                         can_retain_module_grip(module.view, owner, input, module.acquired_grip);
-			if (retain_grip)
+			const int off = valid_hand(owner.rear) ? 1 - int(owner.rear) : -1;
+			const bool offhand_still_held =
+			    off >= 0 && module.view.owns_support && module.view.grip != lease::none &&
+			    module.view.maintained == hand_interaction::button::grip && owner.can_fire() &&
+			    owner.support == hand(off) &&
+			    (toggle_grip_enabled() ? input.squeeze[off].active
+			                           : (input.squeeze[off].active && input.squeeze[off].down));
+			if (module.needs_rebase || retain_grip || offhand_still_held)
 			{
-				// A control-hand transition is neither a stroke nor a module Trigger edge.
+				// Preserve module support grip across control-hand handoffs, brief
+				// tracking blips, hitches, or pause recovery; rebase stroke safely.
 				rebase_stroke(module, contact);
+				module.needs_rebase = false;
 				module.sequence = input.sequence;
 			}
 			else if (!interrupt(module))
@@ -250,7 +286,10 @@ namespace vr::gameplay::weapons::underbarrel
 			                    !paused->current.integer && !*game::keyCatchers;
 			if (!usable)
 			{
-				interrupt(runtime);
+				if (off >= 0 && held.can_fire() && held.support == hand(off) && ps && scripted_control::allowed(ps))
+					suspend_grip(runtime);
+				else
+					interrupt(runtime);
 				return;
 			}
 			if (!synchronize_grip_binding(runtime, contact, held, now))
@@ -295,14 +334,24 @@ namespace vr::gameplay::weapons::underbarrel
 			runtime.sequence = contact.input.sequence;
 			auto pinch = contact.input.trigger[off];
 			const auto& squeeze = contact.input.squeeze[off];
+			const bool toggle = toggle_grip_enabled();
+			const bool support_locked = support_lock_enabled();
 			if (hand_interaction::input(hand(off), hand_interaction::button::trigger).release)
 				pinch.down = false;
-			if (hand_interaction::input(hand(off), runtime.view.maintained).release)
+			if (hand_interaction::input(hand(off), runtime.view.maintained).release &&
+			    !(toggle && runtime.view.maintained == hand_interaction::button::grip))
 				runtime.view.grip = lease::none;
 			const bool trigger_pressed =
 			               hand_interaction::input(hand(off), hand_interaction::button::trigger).press,
 			           grip_pressed =
 			               hand_interaction::input(hand(off), hand_interaction::button::grip).press;
+			bool toggle_released{};
+			if (toggle && runtime.view.grip != lease::none && runtime.view.maintained == hand_interaction::button::grip &&
+			    grip_pressed)
+			{
+				runtime.view.grip = lease::none;
+				toggle_released = true;
+			}
 			if (trigger_pressed && pinch.active && pinch.down && squeeze.active && squeeze.down)
 				++runtime.same_hand_chords;
 			if (trigger_pressed || grip_pressed)
@@ -314,21 +363,30 @@ namespace vr::gameplay::weapons::underbarrel
 			const bool hand_available =
 			    hand_interaction::permits(hand(off), hand_interaction::domain::underbarrel, held.id());
 			const bool grip_down = squeeze.active && squeeze.down;
+			const bool grip_maintained =
+			    (toggle && runtime.view.grip != lease::none && runtime.view.maintained == hand_interaction::button::grip)
+			        ? (squeeze.active && !toggle_released)
+			        : grip_down;
 			const auto& action_input = grasp_input(runtime.view, input, off);
-			const bool action_down = action_input.active && action_input.down &&
-			                         action_input.generation == runtime.acquired_grip.generation;
+			const bool action_down =
+			    (toggle && runtime.view.maintained == hand_interaction::button::grip)
+			        ? grip_maintained
+			        : (action_input.active && action_input.down &&
+			           action_input.generation == runtime.acquired_grip.generation);
 			const auto orientation = palm_facing{contact.support_facing, contact.facing};
 			const auto support_tolerance = support_limits(contact.type, contact.support_release);
 			const bool firing_contact =
-			    contact.firing_distance <= firing_release && grip_down &&
+			    contact.firing_distance <= firing_release && grip_maintained &&
 			    (directional_grips(contact.type) ? firing_facing(orientation, true) : contact.facing >= .5f);
+			const bool retain_firing = support_locked ? grip_maintained : firing_contact;
 			if (runtime.view.grip == lease::firing &&
-			    (!squeeze.active || !squeeze.down || !firing_contact || !hand_available))
+			    (!grip_maintained || !retain_firing || !hand_available))
 				runtime.view.grip = lease::none;
 			if (runtime.view.grip == lease::support && contact.type == kind::gp25)
 			{
-				if (!grip_down || !hand_available ||
-				    contact.action_distance > std::max(support_tolerance.retention, contact.support_radius))
+				if (!grip_maintained || !hand_available ||
+				    (!support_locked &&
+				     contact.action_distance > std::max(support_tolerance.retention, contact.support_radius)))
 					runtime.view.grip = lease::none;
 			}
 			if (runtime.view.grip == lease::support && contact.type != kind::gp25)
@@ -351,12 +409,12 @@ namespace vr::gameplay::weapons::underbarrel
 				                                                             support_tolerance.step)
 				                                     : shared.valid)
 				        : contact.action_retention_distance <= support_tolerance.retention;
-				if (!grip_down || !hand_available || !retained ||
-				    !support_facing(orientation, true, contact.type))
+				if (!grip_maintained || !hand_available ||
+				    (!support_locked && (!retained || !support_facing(orientation, true, contact.type))))
 					runtime.view.grip = lease::none;
 				else if (!runtime.view.ammo.chamber &&
 				         (contact.type == kind::m203
-				              ? shared.travel > .006f
+				              ? (shared.valid && shared.travel > .006f)
 				              : hands::dot(hands::sub(contact.stroke_hand, runtime.start), contact.axis) >
 				                    .003f))
 					runtime.view.grip = runtime.view.support_role =
@@ -393,8 +451,19 @@ namespace vr::gameplay::weapons::underbarrel
 					                                                    support_tolerance.step);
 					projected = {shared.valid, shared.travel};
 				}
-				if (!action_down || !hand_available || !projected.valid)
+				if (!action_down || !hand_available)
 					runtime.view.grip = lease::none;
+				else if (!projected.valid)
+				{
+					if (support_locked && runtime.view.maintained == hand_interaction::button::grip)
+					{
+						runtime.previous = contact.stroke_hand;
+						runtime.previous_distance = contact.hand_distance;
+						publish(runtime);
+						return;
+					}
+					runtime.view.grip = lease::none;
+				}
 				else
 				{
 					runtime.previous = contact.stroke_hand;
@@ -475,7 +544,7 @@ namespace vr::gameplay::weapons::underbarrel
 				publish(runtime);
 				return;
 			}
-			if (grip_pressed && squeeze.down && runtime.view.grip == lease::none &&
+			if (!toggle_released && grip_pressed && squeeze.down && runtime.view.grip == lease::none &&
 			    hand_interaction::granted(hand(off),
 			                              hand_interaction::domain::underbarrel,
 			                              held.id(),
@@ -533,9 +602,9 @@ namespace vr::gameplay::weapons::underbarrel
 				    runtime.view.grip == lease::firing ? "firing grip acquired" : "action grip acquired";
 			const bool can_fire_from_grip =
 			    contact.type == kind::gp25
-			        ? runtime.view.grip == lease::support && grip_down && hand_available
-			        : runtime.view.grip == lease::firing && squeeze.active && squeeze.down &&
-			              firing_contact && runtime.view.travel <= .001f;
+			        ? runtime.view.grip == lease::support && grip_maintained && hand_available
+			        : runtime.view.grip == lease::firing && grip_maintained &&
+			              retain_firing && runtime.view.travel <= .001f;
 			const auto trigger = route(trigger_pressed && pinch.down,
 			                           false,
 			                           can_fire_from_grip,
@@ -714,7 +783,7 @@ namespace vr::gameplay::weapons::underbarrel
 	presentation current(weapon_identity id)noexcept
 	{const std::lock_guard lock(publication);const auto* p=views.find(id);return p?*p:presentation{};}
 	void suspend()noexcept
-	{if(!scheduler::is_executing(scheduler::pipeline::server))return;for(auto& e:records.entries())if(e.id)interrupt(e.value);}
+	{if(!scheduler::is_executing(scheduler::pipeline::server))return;for(auto& e:records.entries())if(e.id)suspend_grip(e.value);}
 	bool prepare_carry_release(const hold& owner,
 	                           unsigned released_hands,
 	                           const controller_input::frame& input) noexcept
@@ -912,6 +981,7 @@ namespace vr::gameplay::weapons::underbarrel
 	                         const controller_input::frame& raw_input) noexcept
 	{
 		update_modules(frame.input, carry::interaction_instances(), frame.objects, frame.wrists, frame.body);
+		const bool toggle = toggle_grip_enabled();
 		bool changed{};
 		for (const auto& item : carry::interaction_instances())
 		{
@@ -921,7 +991,10 @@ namespace vr::gameplay::weapons::underbarrel
 			if (!module.owns_support)
 				continue;
 			const auto offhand = hand(1 - int(item.owner.rear));
-			const bool grip_down = raw_input.squeeze[int(offhand)].down;
+			const bool grip_down =
+			    (toggle && module.grip != lease::none && module.maintained == hand_interaction::button::grip)
+			        ? raw_input.squeeze[int(offhand)].active
+			        : raw_input.squeeze[int(offhand)].down;
 			const bool hand_occupied =
 			    module.grip != lease::none && grip_down && carry::interaction_hand_occupied(offhand);
 			const auto change = carry_support_handoff(
