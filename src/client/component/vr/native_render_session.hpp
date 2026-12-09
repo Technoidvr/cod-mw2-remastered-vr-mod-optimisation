@@ -152,7 +152,8 @@ namespace vr::native_render_session
 		// pipelined: OpenXR queues the next pose family while the current one is
 		// still being produced; admit it beside that older family when the ring
 		// keeps a slot for each. OpenVR keeps one family at a time.
-		[[nodiscard]] bool admit_pair(std::uint64_t pair_id, bool pipelined = false) noexcept;
+		[[nodiscard]] bool admit_pair(std::uint64_t pair_id, bool pipelined = false,
+			std::uint8_t expected_eye_mask = 0x3u) noexcept;
 		[[nodiscard]] bool accepts_pair(std::uint64_t pair_id) const noexcept;
 		// The target pairs are the OpenVR submission ring. An eye texture is owned
 		// by exactly one stereo family until the next successful WaitGetPoses retires
@@ -196,10 +197,12 @@ namespace vr::native_render_session
 			std::array<eye_target, 2> eyes{};
 			std::array<std::array<Microsoft::WRL::ComPtr<ID3D11CommandList>, 2>, 2> conversion_commands{};
 			std::uint64_t pair_id{};
+			std::uint32_t expected_eye_mask{0x3u};
 			std::uint32_t completed_eye_mask{};
 			std::uint32_t active_eye_mask{};
 			pair_state state{pair_state::free};
 			std::uint64_t preview_pair_id{};
+			std::array<std::uint64_t, 2> preview_eye_pair_ids{};
 			std::uint32_t preview_owner_thread{};
 			std::array<engine_stereo_bridge::eye_projection, 2> preview_projection{};
 			std::array<desktop_mirror::crop, 2> preview_recording_crop{};
@@ -219,8 +222,16 @@ namespace vr::native_render_session
 		bool copy_ring_{};
 		bool accepting_pairs_{};
 		std::uint64_t expected_pair_id_{};
+		std::uint32_t expected_pair_eye_mask_{0x3u};
 		// Older family still expected while a pipelined one was admitted (OpenXR).
 		std::uint64_t prior_pair_id_{};
+		std::uint32_t prior_pair_eye_mask_{0x3u};
+		[[nodiscard]] std::uint32_t expected_mask_for_locked(std::uint64_t pair_id) const noexcept
+		{
+			if (pair_id != 0 && pair_id == expected_pair_id_) return expected_pair_eye_mask_;
+			if (pair_id != 0 && pair_id == prior_pair_id_) return prior_pair_eye_mask_;
+			return 0x3u;
+		}
 		[[nodiscard]] bool expects_locked(std::uint64_t pair_id) const noexcept
 		{
 			return pair_id != 0 && (pair_id == expected_pair_id_ || pair_id == prior_pair_id_);

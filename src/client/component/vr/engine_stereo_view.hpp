@@ -48,6 +48,7 @@ namespace vr::engine_stereo_view
 		std::uint64_t remote_camera_epoch{};
 		std::uint64_t weapon_display_epoch{};
 		float native_near_distance{},screen_scope_aspect{};
+		std::uint8_t expected_eye_mask{0x3u};
 
 		[[nodiscard]] std::array<float, 3> source_origin() const noexcept
 		{
@@ -78,6 +79,7 @@ namespace vr::engine_stereo_view
 	{
 		std::array<std::array<float, 16>, 2> view_projection{};
 		std::array<std::array<float, 3>, 2> origin{};
+		std::array<std::uint64_t, 2> eye_pair_id{};
 		std::uint64_t device_generation{};
 		std::uint64_t pair_id{};
 		bool ready{};
@@ -228,7 +230,7 @@ namespace vr::engine_stereo_view
 		std::uint64_t device_generation, const temporal_history_state& committed,
 		temporal_history_preparation& output) noexcept;
 	[[nodiscard]] bool commit_temporal_history(temporal_history_state& state,
-		const temporal_history_preparation& prepared) noexcept;
+		const temporal_history_preparation& prepared, std::uint8_t eye_mask = 0x3u) noexcept;
 
 	// Apply the proven spatial and temporal eye-local ranges to H2's arena-owned record. Eye 0
 	// executes that natural record directly, while eye 1 executes its private

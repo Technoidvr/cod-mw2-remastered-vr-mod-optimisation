@@ -20,7 +20,8 @@ namespace vr::native_post_aa
 		const view_identity& view) noexcept;
 	// Publish history only after the complete pair has been admitted. A failed
 	// pair invalidates every view written by it, including an auxiliary view.
-	void finish_pair(std::uint64_t pair, bool successful) noexcept;
+	void finish_pair(std::uint64_t pair, bool successful,
+		std::uint8_t expected_eye_mask = 0x3u) noexcept;
 	void invalidate_device(ID3D11DeviceContext* context, std::uint64_t generation) noexcept;
 	std::string status_text();
 }

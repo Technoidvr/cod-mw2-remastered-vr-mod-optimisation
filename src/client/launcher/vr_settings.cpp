@@ -4,6 +4,7 @@
 #include "risk_settings_config.hpp"
 #include "build_config.hpp"
 #include "component/game_data.hpp"
+#include "component/dxvk_runtime.hpp"
 #include <utils/io.hpp>
 #include <fstream>
 
@@ -88,6 +89,7 @@ namespace launcher_vr_settings
 			values.at(vr::settings::controller_pose_mode.name) == "legacy"
 				? vr::controller_pose_pipeline::mode::legacy : vr::controller_pose_pipeline::mode::standard);
 		vr::debug_options::initialize(debug_selection(values));
+		dxvk_runtime::select(values.at(vr::settings::dxvk.name).get<bool>());
 	}
 
 	std::string save(const std::string& payload)

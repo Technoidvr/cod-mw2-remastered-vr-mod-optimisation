@@ -162,6 +162,9 @@ namespace vr::settings
 	inline constexpr boolean_setting exo_punch{"vr_exoPunch", false};
 	inline constexpr boolean_setting hei_round{"vr_heiRound", false};
 	inline constexpr boolean_setting hidden_area_mesh{"vr_hiddenAreaMesh", true};
+	inline constexpr boolean_setting alternate_eye{"vr_alternateEye", false};
+	inline constexpr boolean_setting fsr{"vr_fsr", false};
+	inline constexpr boolean_setting dxvk{"vr_dxvk", false};
 	// Standard and Legacy retain independent calibration choices. The initialized
 	// flags let the launcher seed from shared angles once, then retain custom hands.
 	inline constexpr std::array hand_angles_independent{
@@ -197,7 +200,10 @@ namespace vr::settings
 		                              boolean_setting{stabilization_toggles[0], false},
 		                              boolean_setting{stabilization_toggles[1], false},
 		                              boolean_setting{stabilization_toggles[2], false},
-		                              hidden_area_mesh};
+		                              hidden_area_mesh,
+		                              alternate_eye,
+		                              fsr,
+		                              dxvk};
 		std::array<boolean_setting, gameplay.size() + debug_options::names.size()> result{};
 		std::copy(gameplay.begin(), gameplay.end(), result.begin());
 		for (std::size_t i{}; i < debug_options::names.size(); ++i)

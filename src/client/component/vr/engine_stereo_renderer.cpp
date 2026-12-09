@@ -2200,16 +2200,17 @@ namespace vr::engine_stereo_renderer
 								static_cast<unsigned long long>(
 									active_owner_pass.records.publication));
 						}
-						auto* const left_record = engine_stereo_owner_pass::begin_view(
-							active_owner_pass, 0);
-						if (left_record != nullptr)
+						const auto primary_eye = active_owner_pass.primary_eye;
+						auto* const primary_record = engine_stereo_owner_pass::begin_view(
+							active_owner_pass, primary_eye);
+						if (primary_record != nullptr)
 						{
 							engine_stereo_owner_pass::begin_owner_invoke(
-								active_owner_pass, 0);
+								active_owner_pass, primary_eye);
 							if (gpu_timing_pair)
 							{
 								(void)engine_stereo_gpu_timing::begin_owner(timing_pair_id,
-									0, timing_context, timing_generation);
+									primary_eye, timing_context, timing_generation);
 							}
 							{
 								const auto timing_exit = gsl::finally([&]() noexcept
@@ -2217,20 +2218,20 @@ namespace vr::engine_stereo_renderer
 									if (gpu_timing_pair)
 									{
 										(void)engine_stereo_gpu_timing::end_owner(
-											timing_pair_id, 0, timing_context,
+											timing_pair_id, primary_eye, timing_context,
 											timing_generation);
 									}
 									engine_stereo_owner_pass::end_owner_invoke(
-										active_owner_pass, 0);
+										active_owner_pass, primary_eye);
 								});
-								invoke_owner(left_record, true);
+								invoke_owner(primary_record, true);
 							}
 							natural_owner_executed = true;
-							if (engine_stereo_owner_pass::end_view(active_owner_pass, 0, render_native_display))
+							if (engine_stereo_owner_pass::end_view(active_owner_pass, primary_eye, render_native_display))
 							{
 								if (!active_owner_pass.production)
 								{
-									console::info("[VR] isolated outer-owner left eye returned "
+									console::info("[VR] isolated outer-owner primary eye returned "
 										"with final scene target captured\n");
 								}
 								bool auxiliary_ready = true;
@@ -2254,16 +2255,17 @@ namespace vr::engine_stereo_renderer
 											engine_stereo_owner_pass::finish_pending_left(active_owner_pass);
 									}
 								}
-								auto* const right_record = auxiliary_ready ?
-									engine_stereo_owner_pass::begin_view(active_owner_pass, 1) : nullptr;
-								if (right_record != nullptr)
+								const auto secondary_eye = primary_eye ^ 1u;
+								auto* const secondary_record = (auxiliary_ready && active_owner_pass.expected_eye_mask == 0x3u) ?
+									engine_stereo_owner_pass::begin_view(active_owner_pass, secondary_eye) : nullptr;
+								if (secondary_record != nullptr)
 								{
 									engine_stereo_owner_pass::begin_owner_invoke(
-										active_owner_pass, 1);
+										active_owner_pass, secondary_eye);
 									if (gpu_timing_pair)
 									{
 										(void)engine_stereo_gpu_timing::begin_owner(timing_pair_id,
-											1, timing_context, timing_generation);
+											secondary_eye, timing_context, timing_generation);
 									}
 									{
 										const auto timing_exit = gsl::finally([&]() noexcept
@@ -2271,16 +2273,16 @@ namespace vr::engine_stereo_renderer
 											if (gpu_timing_pair)
 											{
 												(void)engine_stereo_gpu_timing::end_owner(
-													timing_pair_id, 1, timing_context,
+													timing_pair_id, secondary_eye, timing_context,
 													timing_generation);
 											}
 											engine_stereo_owner_pass::end_owner_invoke(
-												active_owner_pass, 1);
+												active_owner_pass, secondary_eye);
 										});
-										invoke_owner(right_record, false);
+										invoke_owner(secondary_record, false);
 									}
 									if (engine_stereo_owner_pass::end_view(
-										active_owner_pass, 1, render_native_display))
+										active_owner_pass, secondary_eye, render_native_display))
 									{
 										if (!active_owner_pass.production)
 										{

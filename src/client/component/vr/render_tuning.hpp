@@ -11,6 +11,8 @@ namespace vr::render_tuning
 	inline std::atomic<float> sharpening{0.0f};
 	inline std::atomic<bool> hidden_area_mesh{true};
 	inline std::atomic<bool> tight_culling{true};
+	inline std::atomic<bool> alternate_eye{false};
+	inline std::atomic<bool> fsr{false};
 
 	inline engine_scene_resolution::extent scale_extent(
 	    const std::uint32_t base_width,

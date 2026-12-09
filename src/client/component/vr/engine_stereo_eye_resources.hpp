@@ -160,7 +160,8 @@ namespace vr::engine_stereo_eye_resources
 	// natural resource after admission; the natural H2 path remains independent.
 	[[nodiscard]] bool begin_pair(std::uint64_t pair_id, ID3D11Device* device,
 		ID3D11DeviceContext* context, std::uint64_t device_generation,
-		const std::array<source_binding, isolated_target_count>& bindings) noexcept;
+		const std::array<source_binding, isolated_target_count>& bindings,
+		std::uint8_t expected_eye_mask = 0x3u) noexcept;
 	// Optional third scene consumer; never a runtime output eye.
 	[[nodiscard]] bool begin_auxiliary(std::uint64_t pair_id, bool reset_history) noexcept;
 	[[nodiscard]] bool end_auxiliary(std::uint64_t pair_id) noexcept;

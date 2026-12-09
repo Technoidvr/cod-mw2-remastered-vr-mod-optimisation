@@ -67,6 +67,8 @@ namespace vr
 		game::dvar_t* vr_sharpening{};
 		game::dvar_t* vr_hidden_area_mesh{};
 		game::dvar_t* vr_tight_culling{};
+		game::dvar_t* vr_alternate_eye{};
+		game::dvar_t* vr_fsr{};
 
 		std::mutex listener_mutex;
 		std::atomic_bool soft_freeze_reported{false};
@@ -300,6 +302,10 @@ namespace vr
 					render_tuning::hidden_area_mesh.store(vr_hidden_area_mesh->current.enabled, std::memory_order_relaxed);
 				if (vr_tight_culling)
 					render_tuning::tight_culling.store(vr_tight_culling->current.enabled, std::memory_order_relaxed);
+				if (vr_alternate_eye)
+					render_tuning::alternate_eye.store(vr_alternate_eye->current.enabled, std::memory_order_relaxed);
+				if (vr_fsr)
+					render_tuning::fsr.store(vr_fsr->current.enabled, std::memory_order_relaxed);
 			}
 		}
 
@@ -850,6 +856,10 @@ namespace vr
 				render_tuning::hidden_area_mesh.store(vr_hidden_area_mesh->current.enabled, std::memory_order_relaxed);
 			if (vr_tight_culling)
 				render_tuning::tight_culling.store(vr_tight_culling->current.enabled, std::memory_order_relaxed);
+			if (vr_alternate_eye)
+				render_tuning::alternate_eye.store(vr_alternate_eye->current.enabled, std::memory_order_relaxed);
+			if (vr_fsr)
+				render_tuning::fsr.store(vr_fsr->current.enabled, std::memory_order_relaxed);
 			engine_stereo_bridge::set_swap_eyes(vr_engine_swap_eyes != nullptr &&
 				vr_engine_swap_eyes->current.enabled);
 
@@ -943,6 +953,12 @@ namespace vr
 				"Mask invisible peripheral OpenXR lens corners via depth pre-stamp; applies immediately");
 			vr_tight_culling = dvars::register_bool("vr_tightCulling", true, game::DVAR_FLAG_SAVED,
 				"Use tight world-distance stereo culling union instead of near-plane angular bloat");
+			vr_alternate_eye = dvars::register_bool(settings::alternate_eye.name,
+				settings::alternate_eye.default_value, game::DVAR_FLAG_SAVED,
+				"Alternate Eye Rendering (AER, OpenXR only): render 1 eye per frame to reduce CPU/GPU load (90/120 Hz recommended)");
+			vr_fsr = dvars::register_bool(settings::fsr.name,
+				settings::fsr.default_value, game::DVAR_FLAG_SAVED,
+				"AMD FidelityFX FSR 1.0 (EASU + RCAS) spatial upscaling when render scale < 100%; applies immediately");
 			vr_engine_swap_eyes = dvars::register_bool("vr_engineSwapEyes", false, game::DVAR_FLAG_SAVED,
 				"Swap the engine stereo left and right eye assignment; apply with vr_reinit");
 			vr_desktop_fov = dvars::register_float("vr_desktopFov", desktop_mirror::default_horizontal_fov,

@@ -48,6 +48,7 @@ namespace vr::native_post_aa
 		struct state
 		{
 			std::array<view_history, 3> committed{}, pending{};
+			std::array<std::uint64_t, 2> last_eye_pair{};
 			std::uint64_t pending_pair{}, last_complete_pair{}, generation{}, revision{};
 			std::uint32_t pending_mask{}, frame{};
 			ID3D11DeviceContext* context{};
@@ -249,12 +250,17 @@ namespace vr::native_post_aa
 				histories.revision != revision)
 			{
 				histories.committed = {};
+				histories.last_eye_pair = {};
 				histories.revision = revision;
 			}
 			const auto frame = *reinterpret_cast<const std::uint32_t*>(frame_address);
 			if (histories.pending_pair != view.pair)
 			{
-				if (histories.pending_pair) histories.committed = {};
+				if (histories.pending_pair)
+				{
+					histories.committed = {};
+					histories.last_eye_pair = {};
+				}
 				histories.pending = {};
 				histories.pending_pair = view.pair;
 				histories.pending_mask = 0;
@@ -276,9 +282,11 @@ namespace vr::native_post_aa
 			if (!display) return reject("display_target_missing");
 			const auto& previous = histories.committed[view.eye];
 			const auto now = GetTickCount64();
+			const std::uint64_t expected_prev_pair = (view.eye < 2 && histories.last_eye_pair[view.eye] != 0)
+				? histories.last_eye_pair[view.eye] : histories.last_complete_pair;
 			const bool reuse = previous.valid && !view.reset_history && previous.selected == selected &&
 				previous.generation == view.device_generation && previous.revision == revision &&
-				previous.pair == histories.last_complete_pair && now - previous.rendered_at <= 250;
+				previous.pair == expected_prev_pair && now - previous.rendered_at <= 250;
 			// Native render frames can outnumber HMD output pairs. AA's ring
 			// readers alone use this contiguous view-local phase; the engine's
 			// global frame, simulation, jitter and desktop path remain untouched.
@@ -339,17 +347,30 @@ namespace vr::native_post_aa
 		catch (...) { return reject("exception"); }
 	}
 
-	void finish_pair(const std::uint64_t pair, const bool successful) noexcept
+	void finish_pair(const std::uint64_t pair, const bool successful,
+		const std::uint8_t expected_eye_mask) noexcept
 	{
 		std::lock_guard lock(history_mutex);
 		if (histories.pending_pair != pair) return;
-		if (successful && (histories.pending_mask & 3) == 3)
+		const std::uint32_t mask = (expected_eye_mask & 0x3u) ? (expected_eye_mask & 0x3u) : 0x3u;
+		if (successful && (histories.pending_mask & mask) == mask)
 		{
-			histories.committed = histories.pending;
+			for (std::uint32_t eye = 0; eye < 2; ++eye)
+			{
+				if ((mask & (1u << eye)) == 0) continue;
+				histories.committed[eye] = histories.pending[eye];
+				histories.last_eye_pair[eye] = pair;
+			}
+			if ((histories.pending_mask & (1u << auxiliary_scene::view_index)) != 0)
+				histories.committed[auxiliary_scene::view_index] = histories.pending[auxiliary_scene::view_index];
 			histories.last_complete_pair = pair;
 			commits.fetch_add(1, std::memory_order_relaxed);
 		}
-		else histories.committed = {};
+		else
+		{
+			histories.committed = {};
+			histories.last_eye_pair = {};
+		}
 		histories.pending_pair = 0;
 		histories.pending_mask = 0;
 	}

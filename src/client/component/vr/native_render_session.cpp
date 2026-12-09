@@ -578,22 +578,31 @@ float4 main(float4 position : SV_Position) : SV_Target
 	void session::stop_expecting_locked(const std::uint64_t pair_id) noexcept
 	{
 		if (pair_id == 0) return;
-		if (prior_pair_id_ == pair_id) prior_pair_id_ = 0;
+		if (prior_pair_id_ == pair_id)
+		{
+			prior_pair_id_ = 0;
+			prior_pair_eye_mask_ = 0x3u;
+		}
 		else if (expected_pair_id_ == pair_id)
 		{
 			expected_pair_id_ = prior_pair_id_;
+			expected_pair_eye_mask_ = prior_pair_eye_mask_;
 			prior_pair_id_ = 0;
+			prior_pair_eye_mask_ = 0x3u;
 		}
 		accepting_pairs_ = expected_pair_id_ != 0;
 		status_.accepting_pairs = accepting_pairs_;
 		status_.expected_pair_id = expected_pair_id_;
 	}
 
-	bool session::admit_pair(const std::uint64_t pair_id, const bool pipelined) noexcept
+	bool session::admit_pair(const std::uint64_t pair_id, const bool pipelined,
+		const std::uint8_t expected_eye_mask) noexcept
 	{
 		const std::lock_guard lock(mutex_);
 		if (!status_.available || !copy_ring_ || pair_id == 0) return false;
 		if (accepting_pairs_ && expects_locked(pair_id)) return true;
+		const std::uint32_t sanitized_mask =
+			(expected_eye_mask == 0x1u || expected_eye_mask == 0x2u) ? expected_eye_mask : 0x3u;
 		if (pipelined && prior_pair_id_ == 0)
 		{
 			// The older family keeps its slot (or the claim on a free one); the
@@ -608,8 +617,10 @@ float4 main(float4 position : SV_Position) : SV_Target
 			}
 			if (free_slots < (older_owns_slot ? 1u : 2u)) return false;
 			prior_pair_id_ = accepting_pairs_ ? expected_pair_id_ : 0;
+			prior_pair_eye_mask_ = accepting_pairs_ ? expected_pair_eye_mask_ : 0x3u;
 			accepting_pairs_ = true;
 			expected_pair_id_ = pair_id;
+			expected_pair_eye_mask_ = sanitized_mask;
 			status_.accepting_pairs = true;
 			status_.expected_pair_id = pair_id;
 			++status_.acquisition_resumes;
@@ -629,6 +640,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 		}
 		accepting_pairs_ = true;
 		expected_pair_id_ = pair_id;
+		expected_pair_eye_mask_ = sanitized_mask;
 		status_.accepting_pairs = true;
 		status_.expected_pair_id = pair_id;
 		++status_.acquisition_resumes;
@@ -685,7 +697,9 @@ float4 main(float4 position : SV_Position) : SV_Target
 			auto& pair = pairs_[(next_pair_index_ + offset) % pairs_.size()];
 			if (pair.state != pair_state::free) continue;
 			pair.pair_id = pair_id;
+			pair.expected_eye_mask = expected_mask_for_locked(pair_id);
 			pair.preview_pair_id = 0;
+			pair.preview_eye_pair_ids = {};
 			pair.preview_owner_thread = 0;
 			pair.preview_projection = {};
 			pair.preview_recording_crop = {};
@@ -739,10 +753,15 @@ float4 main(float4 position : SV_Position) : SV_Target
 			}
 			pair.active_eye_mask &= ~eye_bit;
 			pair.completed_eye_mask |= eye_bit;
-			if (pair.completed_eye_mask == 0x3)
+			if (pair.completed_eye_mask == pair.expected_eye_mask)
 			{
 				pair.state = pair_state::published;
 				pair.preview_pair_id = pair_id;
+				for (std::uint32_t e = 0; e < 2; ++e)
+				{
+					if ((pair.completed_eye_mask & (1u << e)) != 0)
+						pair.preview_eye_pair_ids[e] = pair_id;
+				}
 				pair.preview_owner_thread = GetCurrentThreadId();
 			}
 			return true;
@@ -896,7 +915,9 @@ float4 main(float4 position : SV_Position) : SV_Target
 				auto& pair = pairs_[(next_pair_index_ + offset) % pairs_.size()];
 				if (pair.state != pair_state::free) continue;
 				pair.pair_id = pair_id;
+				pair.expected_eye_mask = expected_mask_for_locked(pair_id);
 				pair.preview_pair_id = 0;
+				pair.preview_eye_pair_ids = {};
 				pair.preview_owner_thread = 0;
 				pair.preview_projection = {};
 				pair.preview_recording_crop = {};
@@ -1076,10 +1097,15 @@ float4 main(float4 position : SV_Position) : SV_Target
 			pair_id, eye);
 		selected->active_eye_mask = 0;
 		selected->completed_eye_mask |= eye_bit;
-		if (selected->completed_eye_mask == 0x3)
+		if (selected->completed_eye_mask == selected->expected_eye_mask)
 		{
 			selected->state = pair_state::published;
 			selected->preview_pair_id = pair_id;
+			for (std::uint32_t e = 0; e < 2; ++e)
+			{
+				if ((selected->completed_eye_mask & (1u << e)) != 0)
+					selected->preview_eye_pair_ids[e] = pair_id;
+			}
 			selected->preview_owner_thread = GetCurrentThreadId();
 			// One pose family admits exactly one H2 stereo producer. Retire its
 			// admission before another frontend publication can occupy a ring slot;
@@ -1097,9 +1123,12 @@ float4 main(float4 position : SV_Position) : SV_Target
 		for (const auto& pair : pairs_)
 		{
 			if (pair.pair_id != pair_id) continue;
+			const bool eyes_ok =
+				((pair.expected_eye_mask & 0x1u) == 0 || pair.eyes[0].color != nullptr) &&
+				((pair.expected_eye_mask & 0x2u) == 0 || pair.eyes[1].color != nullptr);
 			const bool valid = pair.state == pair_state::published &&
-				pair.completed_eye_mask == 0x3 && pair.active_eye_mask == 0 &&
-				pair.eyes[0].color != nullptr && pair.eyes[1].color != nullptr;
+				pair.completed_eye_mask == pair.expected_eye_mask &&
+				pair.active_eye_mask == 0 && eyes_ok;
 			if (!valid) ++status_.pair_rejections;
 			if (valid) output = pair.eyes;
 			return valid;
@@ -1119,11 +1148,11 @@ float4 main(float4 position : SV_Position) : SV_Target
 			// A retired image remains readable until the next lease starts writing
 			// that slot. Never sample a rendering, incomplete or quarantined image.
 			if ((pair.state != pair_state::published && pair.state != pair_state::free) ||
-				pair.preview_pair_id == 0 || pair.preview_owner_thread != thread) continue;
-			if (!latest || pair.preview_pair_id > latest->preview_pair_id) latest = &pair;
+				pair.preview_eye_pair_ids[eye] == 0 || pair.preview_owner_thread != thread) continue;
+			if (!latest || pair.preview_eye_pair_ids[eye] > latest->preview_eye_pair_ids[eye]) latest = &pair;
 		}
 		if (!latest) return {};
-		return {latest->eyes[eye].color, latest->preview_pair_id, device_generation_, width_, height_,
+		return {latest->eyes[eye].color, latest->preview_eye_pair_ids[eye], device_generation_, width_, height_,
 			latest->preview_projection[eye],latest->preview_recording_crop[eye],latest->preview_camera[eye]};
 	}
 
@@ -1147,7 +1176,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 			if (pair.pair_id == pair_id)
 			{
 				return pair.state == pair_state::published &&
-					pair.completed_eye_mask == 0x3 && pair.active_eye_mask == 0;
+					pair.completed_eye_mask == pair.expected_eye_mask && pair.active_eye_mask == 0;
 			}
 		}
 		return false;

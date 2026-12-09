@@ -106,6 +106,7 @@ def collect(configuration: str, base_data: Path | None = None) -> dict[str, Path
     add(build / "h2-mod/zone/h2_vr_sounds.ff", "h2-mod/zone/h2_vr_sounds.ff")
     add(build / "h2-mod/zone/h2_vr_melee.ff", "h2-mod/zone/h2_vr_melee.ff")
     add(build / "h2-mod/zone/h2_vr_tracers.ff", "h2-mod/zone/h2_vr_tracers.ff")
+    tree(build / "h2-mod/dxvk", "h2-mod/dxvk", {".dll"})
     for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"]:
         add(ROOT / name, name)
     add(ROOT / "docs/client-installation.md", "README.md")

@@ -39,6 +39,7 @@ namespace vr::engine_stereo_bridge
 		std::uint64_t pair_id{};
 		std::uint32_t output_eye{};
 		std::uint32_t view_eye{};
+		std::uint8_t expected_eye_mask{0x3u};
 	};
 
 	struct view_family
@@ -48,6 +49,7 @@ namespace vr::engine_stereo_bridge
 		std::array<float, 3> left_position{};
 		std::array<float, 3> right_position{};
 		std::array<eye_projection, 2> eyes{};
+		std::uint8_t expected_eye_mask{0x3u};
 	};
 
 	struct capture_tag
@@ -122,7 +124,8 @@ namespace vr::engine_stereo_bridge
 	[[nodiscard]] bool publish_view_family(std::uint64_t frame_id,
 		const std::array<float, 3>& left_position,
 		const std::array<float, 3>& right_position,
-		const std::array<eye_projection, 2>& projections) noexcept;
+		const std::array<eye_projection, 2>& projections,
+		std::uint8_t expected_eye_mask = 0x3u) noexcept;
 	void publish_views(const std::array<float, 3>& left_position,
 		const std::array<float, 3>& right_position,
 		const std::array<eye_projection, 2>& projections) noexcept;

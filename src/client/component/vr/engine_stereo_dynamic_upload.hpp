@@ -21,9 +21,12 @@ namespace vr::engine_stereo_dynamic_upload
 		std::uint32_t left_calls{};
 		std::uint32_t right_calls{};
 		std::uint32_t auxiliary_calls{};
+		std::uint32_t primary_eye{};
 		phase state{phase::awaiting_left};
 		failure error{failure::none};
 		bool recovered{};
+		bool single_view{};
+		bool deferred_only_until_aux{};
 
 		void fail(const failure value) noexcept
 		{
@@ -45,12 +48,19 @@ namespace vr::engine_stereo_dynamic_upload
 			}
 			if (eye == 0) ++left_calls;
 			if (eye == 1) ++right_calls;
-			if (eye == 0 && state == phase::awaiting_left && left_calls == 1)
+			const auto primary_calls = (primary_eye == 0) ? left_calls : right_calls;
+			const auto secondary_calls = (primary_eye == 0) ? right_calls : left_calls;
+			if (single_view && state == phase::awaiting_left && primary_calls == 1)
+			{
+				state = phase::advancing;
+				return action::advance;
+			}
+			if (eye == primary_eye && state == phase::awaiting_left && primary_calls == 1)
 			{
 				state = phase::deferred;
 				return action::defer;
 			}
-			if (eye == 1 && state == phase::deferred && right_calls == 1)
+			if (eye != primary_eye && eye < 2 && state == phase::deferred && secondary_calls == 1 && !deferred_only_until_aux)
 			{
 				state = phase::advancing;
 				return action::advance;
@@ -69,24 +79,40 @@ namespace vr::engine_stereo_dynamic_upload
 		// the final right consumer remains the sole native advancement boundary.
 		action auxiliary_boundary(const std::uintptr_t identity, const std::uint32_t caller_thread) noexcept
 		{
+			const auto primary_calls = (primary_eye == 0) ? left_calls : right_calls;
+			const auto secondary_calls = (primary_eye == 0) ? right_calls : left_calls;
 			if (!thread || caller_thread!=thread) fail(failure::thread);
 			else if (!identity || identity!=data) fail(failure::identity);
-			else if (state!=phase::deferred || left_calls!=1 || right_calls || auxiliary_calls) fail(failure::order);
+			else if (state!=phase::deferred || primary_calls!=1 || secondary_calls || auxiliary_calls) fail(failure::order);
 			if (error!=failure::none) return action::reject;
 			++auxiliary_calls;
+			if (deferred_only_until_aux)
+			{
+				state = phase::advancing;
+				return action::advance;
+			}
 			return action::defer;
 		}
 
 		bool finish_auxiliary() noexcept
 		{
-			if (state!=phase::deferred || auxiliary_calls!=1 || right_calls) fail(failure::missing_boundary);
+			const auto expected_state = deferred_only_until_aux ? phase::advanced : phase::deferred;
+			const auto secondary_calls = (primary_eye == 0) ? right_calls : left_calls;
+			if (state!=expected_state || auxiliary_calls!=1 || secondary_calls) fail(failure::missing_boundary);
 			return error==failure::none;
 		}
 
 		bool finish_eye(const std::uint32_t eye) noexcept
 		{
-			if ((eye == 0 && (left_calls != 1 || state != phase::deferred)) ||
-				(eye == 1 && (right_calls != 1 || state != phase::advanced)) || eye >= 2)
+			const auto calls = (eye == 0) ? left_calls : (eye == 1) ? right_calls : 0u;
+			if (single_view)
+			{
+				if (eye != primary_eye || calls != 1 || state != phase::advanced)
+					fail(failure::missing_boundary);
+				return error == failure::none;
+			}
+			if ((eye == primary_eye && (calls != 1 || state != phase::deferred)) ||
+				(eye != primary_eye && eye < 2 && (calls != 1 || state != phase::advanced)) || eye >= 2)
 			{
 				fail(failure::missing_boundary);
 			}

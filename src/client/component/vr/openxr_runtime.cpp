@@ -11,6 +11,7 @@
 #include "native_render_session.hpp"
 #include "openxr_layer_policy.hpp"
 #include "openxr_d3d11.hpp"
+#include "openxr_vulkan.hpp"
 #include "runtime_backend.hpp"
 #include "scene_compositor.hpp"
 #include "openxr_input.hpp"
@@ -169,6 +170,7 @@ namespace vr::openxr
 		{
 			// waited: xrWaitFrame returned, xrBeginFrame not yet called (queued_ only).
 			bool sdk_frame_open{}, views_valid{}, native_pair_admitted{}, ui_only{}, menu_layers_ready{}, waited{};
+			std::uint8_t expected_eye_mask{0x3u};
 			std::array<bool, 2> eyes_rendered{};
 			unsigned pending_presents{};
 			std::uint64_t pair{};
@@ -691,14 +693,19 @@ namespace vr::openxr
 				(void)teardown_preserving_error();
 				return false;
 			}
-			const auto supports_d3d11 = std::ranges::any_of(
+			// A DXVK game device cannot share textures with the runtime's D3D11
+			// device; bind its Vulkan device instead (XR_KHR_vulkan_enable).
+			vulkan_ = vulkan::detect(graphics.device.Get());
+			const char* const graphics_extension =
+			    vulkan_ ? XR_KHR_VULKAN_ENABLE_EXTENSION_NAME : XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+			const auto supports_graphics = std::ranges::any_of(
 			    extensions,
-			    [](const auto& item)
-			    { return std::strcmp(item.extensionName, XR_KHR_D3D11_ENABLE_EXTENSION_NAME) == 0; });
-			if (!supports_d3d11)
+			    [&](const auto& item)
+			    { return std::strcmp(item.extensionName, graphics_extension) == 0; });
+			if (!supports_graphics)
 			{
 				fail(runtime_state::runtime_unavailable,
-				     "XR_KHR_D3D11_enable",
+				     vulkan_ ? "XR_KHR_vulkan_enable (DXVK)" : "XR_KHR_D3D11_enable",
 				     XR_ERROR_EXTENSION_NOT_PRESENT);
 				(void)teardown_preserving_error();
 				return false;
@@ -718,7 +725,7 @@ namespace vr::openxr
 			visibility_mask_supported_ = has_extension(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
 			std::array<const char*, 4> enabled_extensions{};
 			std::uint32_t enabled_extension_count{};
-			enabled_extensions[enabled_extension_count++] = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
+			enabled_extensions[enabled_extension_count++] = graphics_extension;
 			if (cylinder_supported_)
 			{
 				enabled_extensions[enabled_extension_count++] =
@@ -750,7 +757,7 @@ namespace vr::openxr
 			}
 			status_.instance_created = true;
 			publish_progress_locked("instance", "load instance OpenXR dispatch");
-			if (!dispatch_.load_instance(instance_, error, result))
+			if (!dispatch_.load_instance(instance_, bool(vulkan_), error, result))
 			{
 				status_.state = runtime_state::runtime_unavailable;
 				status_.last_error = error;
@@ -853,15 +860,34 @@ namespace vr::openxr
 			blend_mode_ = blend_modes.front();
 			status_.blend_mode = blend_mode_ == XR_ENVIRONMENT_BLEND_MODE_OPAQUE ? "opaque" : "other";
 
-			publish_progress_locked("graphics_requirements", "xrGetD3D11GraphicsRequirementsKHR");
-			XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
-			result = dispatch_.get_d3d11_graphics_requirements(instance_, system_id_, &requirements);
-			if (!call_ok(result, "xrGetD3D11GraphicsRequirementsKHR", runtime_state::runtime_unavailable))
+			if (vulkan_)
 			{
-				(void)teardown_preserving_error();
-				return false;
+				publish_progress_locked("graphics_requirements", "xrGetVulkanGraphicsDeviceKHR (DXVK)");
+				std::string runtime_extensions;
+				if (!vulkan::check_device(dispatch_, instance_, system_id_, vulkan_, runtime_extensions, error, result))
+				{
+					status_.state = result == XR_ERROR_GRAPHICS_DEVICE_INVALID ? runtime_state::graphics_mismatch
+					                                                            : runtime_state::runtime_unavailable;
+					status_.last_error = error;
+					set_result(result);
+					(void)teardown_preserving_error();
+					return false;
+				}
+				(void)runtime_extensions;
+				vulkan::activate(vulkan_, dispatch_);
 			}
-			if (!graphics_requirements_match(requirements, graphics, error))
+			XrGraphicsRequirementsD3D11KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D11_KHR};
+			if (!vulkan_)
+			{
+				publish_progress_locked("graphics_requirements", "xrGetD3D11GraphicsRequirementsKHR");
+				result = dispatch_.get_d3d11_graphics_requirements(instance_, system_id_, &requirements);
+				if (!call_ok(result, "xrGetD3D11GraphicsRequirementsKHR", runtime_state::runtime_unavailable))
+				{
+					(void)teardown_preserving_error();
+					return false;
+				}
+			}
+			if (!vulkan_ && !graphics_requirements_match(requirements, graphics, error))
 			{
 				status_.state = runtime_state::graphics_mismatch;
 				status_.last_error = error;
@@ -874,7 +900,10 @@ namespace vr::openxr
 			publish_progress_locked("session", "xrCreateSession");
 			const XrGraphicsBindingD3D11KHR binding{
 			    XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, graphics.device.Get()};
-			const XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, system_id_};
+			const XrGraphicsBindingVulkanKHR vulkan_binding{XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR, nullptr,
+			    vulkan_.instance, vulkan_.physical, vulkan_.device, vulkan_.queue_family, vulkan_.queue_index};
+			const XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO,
+			    vulkan_ ? static_cast<const void*>(&vulkan_binding) : static_cast<const void*>(&binding), 0, system_id_};
 			result = dispatch_.create_session(instance_, &session_info, &session_);
 			if (!call_ok(result, "xrCreateSession", runtime_state::runtime_unavailable))
 			{
@@ -922,6 +951,10 @@ namespace vr::openxr
 				(void)teardown_preserving_error();
 				return false;
 			}
+			// Vulkan runtimes list VkFormat values; the renderer keeps DXGI formats.
+			if (vulkan_)
+				for (auto& format : formats)
+					format = vulkan::to_dxgi_format(format);
 			constexpr std::array preferred{std::int64_t(DXGI_FORMAT_R11G11B10_FLOAT),
 			                               std::int64_t(DXGI_FORMAT_R16G16B16A16_FLOAT),
 			                               std::int64_t(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB),
@@ -1026,7 +1059,7 @@ namespace vr::openxr
 			status_.controller_input_ready = true;
 			native_menu::set_requested(true);
 			status_.submission_on_game_device = true;
-			status_.graphics_transport = "h2_device_openxr";
+			status_.graphics_transport = vulkan_ ? "dxvk_vulkan_openxr" : "h2_device_openxr";
 			status_.native_renderer_ready = false;
 			status_.applied_enabled = true;
 			applied_enabled_atomic_.store(true, std::memory_order_release);
@@ -1135,6 +1168,8 @@ namespace vr::openxr
 		{
 			inputs_.invalidate();
 			status_.controller_input_ready = false;
+			last_eye_valid_ = {};
+			last_eye_views_ = {};
 			native_menu::set_requested(false);
 			pause_dim_ = 0;
 			engine_stereo_bridge::set_family_promoted_observer(nullptr);
@@ -1257,6 +1292,8 @@ namespace vr::openxr
 				status_.instance_created = false;
 			}
 			dispatch_.reset();
+			vulkan::deactivate();
+			vulkan_ = {};
 			if (loader_ != nullptr)
 			{
 				FreeLibrary(loader_);
@@ -1462,9 +1499,11 @@ namespace vr::openxr
 			std::array<XrCompositionLayerProjectionView, 2> views{};
 			for (unsigned eye = 0; eye < 2; ++eye)
 			{
+				const bool use_current = ((prediction_.expected_eye_mask & (1u << eye)) != 0) || !last_eye_valid_[eye];
+				const auto& src_view = use_current ? prediction_.views[eye] : last_eye_views_[eye];
 				views[eye] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-				views[eye].pose = prediction_.views[eye].pose;
-				views[eye].fov = prediction_.views[eye].fov;
+				views[eye].pose = src_view.pose;
+				views[eye].fov = src_view.fov;
 				views[eye].subImage = {
 				    eyes_[eye].handle, {{0, 0}, {int(eyes_[eye].width), int(eyes_[eye].height)}}, 0};
 			}
@@ -1487,6 +1526,10 @@ namespace vr::openxr
 			prediction_.sdk_frame_open = false;
 			const bool retired = retire_native_prediction();
 			const auto ended_pair = prediction_.pair;
+			if (world == world_submission::omit && prediction_.ui_only)
+			{
+				last_eye_valid_ = {};
+			}
 			prediction_ = {};
 			if (publication == publication_policy::invalidate)
 			{
@@ -1777,9 +1820,16 @@ namespace vr::openxr
 
 			if (status_.requested_scene_mode == scene_mode::engine_stereo && !prediction_.ui_only)
 			{
+				const bool aer_enabled =
+					render_tuning::alternate_eye.load(std::memory_order_acquire) &&
+					status_.native_renderer_ready &&
+					last_eye_valid_[0] && last_eye_valid_[1];
+				prediction_.expected_eye_mask = aer_enabled
+					? static_cast<std::uint8_t>(1u << (pair & 1u))
+					: std::uint8_t{0x3u};
 				if (status_.native_renderer_ready)
 				{
-					if (!native_render_session::active().admit_pair(pair, queued))
+					if (!native_render_session::active().admit_pair(pair, queued, prediction_.expected_eye_mask))
 					{
 						// No ring slot for a second family yet: this queued frame is
 						// submitted without a world layer.
@@ -1800,7 +1850,7 @@ namespace vr::openxr
 					    inverse, pose_filter::sub(eye_poses[eye].position_meters, prediction_.head.position_meters));
 				}
 				if (!engine_stereo_bridge::publish_view_family(
-				        pair, eye_offsets[0], eye_offsets[1], projections_))
+				        pair, eye_offsets[0], eye_offsets[1], projections_, prediction_.expected_eye_mask))
 				{
 					// The current family is mid-production; its admitted queued pair is
 					// discarded unpublished when this frame ends.
@@ -1897,7 +1947,8 @@ namespace vr::openxr
 				    .height = eye.height,
 				    .source_encoding = texture_blit::encoding::linear,
 				    .dim = pause_dim_,
-				    .sharpness = render_tuning::sharpening.load(std::memory_order_relaxed)};
+				    .sharpness = render_tuning::sharpening.load(std::memory_order_relaxed),
+				    .fsr = render_tuning::fsr.load(std::memory_order_relaxed)};
 				if (!blit_.draw(transfer, error))
 				{
 					result = XR_ERROR_RUNTIME_FAILURE;
@@ -1926,11 +1977,17 @@ namespace vr::openxr
 		bool render_eyes(const std::array<ID3D11Texture2D*, 2>& sources,
 		                 eye_content content,
 		                 XrResult& result,
-		                 std::string& error)
+		                 std::string& error,
+		                 const std::uint8_t eye_mask = 0x3u)
 		{
 			bool any_newly_drawn{};
 			for (unsigned eye = 0; eye < 2; ++eye)
 			{
+				if ((eye_mask & (1u << eye)) == 0)
+				{
+					prediction_.eyes_rendered[eye] = true;
+					continue;
+				}
 				const bool already = prediction_.eyes_rendered[eye] || eyes_[eye].drawn;
 				if (!draw_eye(eyes_[eye], eye, sources[eye], content, result, error))
 				{
@@ -1959,8 +2016,16 @@ namespace vr::openxr
 				graphics_.context->Flush();
 			}
 			for (unsigned eye = 0; eye < 2; ++eye)
+			{
+				if ((eye_mask & (1u << eye)) == 0) continue;
 				if (!release_eye(eyes_[eye], eye, result, error))
 					return false;
+				if (content == eye_content::native_texture)
+				{
+					last_eye_views_[eye] = prediction_.views[eye];
+					last_eye_valid_[eye] = true;
+				}
+			}
 			return true;
 		}
 		bool frame_failure(const char* operation, XrResult result)
@@ -2043,7 +2108,8 @@ namespace vr::openxr
 				if (!render_eyes({source[0].color.Get(), source[1].color.Get()},
 				                 eye_content::native_texture,
 				                 result,
-				                 error))
+				                 error,
+				                 prediction_.expected_eye_mask))
 					return frame_failure(error.empty() ? "OpenXR eye transfer" : error.c_str(), result);
 				status_.last_compositor_error.clear();
 				world = true;
@@ -2118,9 +2184,12 @@ namespace vr::openxr
 		XrSpace local_space_{XR_NULL_HANDLE};
 		XrSpace view_space_{XR_NULL_HANDLE};
 		std::array<eye_swapchain, 2> eyes_{};
+		std::array<XrView, 2> last_eye_views_{};
+		std::array<bool, 2> last_eye_valid_{};
 		std::array<engine_stereo_bridge::eye_projection, 2> projections_{};
 		std::vector<XrViewConfigurationView> view_configs_;
 		d3d11::device_snapshot graphics_{};
+		vulkan::binding vulkan_{};
 		scene_compositor compositor_{};
 		frame_capture capture_;
 		XrViewConfigurationType view_type_{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
