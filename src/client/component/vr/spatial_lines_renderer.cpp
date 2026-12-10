@@ -2,6 +2,7 @@
 #include "spatial_lines_renderer.hpp"
 #include "native_conversion_command_list.hpp"
 #include <d3dcompiler.h>
+#include "dxbc_checksum.hpp"
 #pragma comment(lib, "d3dcompiler.lib")
 
 namespace vr::spatial_lines
@@ -30,8 +31,8 @@ float4 ps(Vertex v) : SV_Target { return v.color; }
 		if (device_.Get()==device) return ready_;
 		*this={}; device_=device;
 		Microsoft::WRL::ComPtr<ID3DBlob> vs,ps,errors;
-		if (FAILED(D3DCompile(shader,sizeof(shader)-1,"spatial-lines",nullptr,nullptr,"vs","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors)) ||
-			FAILED(D3DCompile(shader,sizeof(shader)-1,"spatial-lines",nullptr,nullptr,"ps","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors)) ||
+		if (FAILED(vr::dxbc_checksum::compile_signed(shader,sizeof(shader)-1,"spatial-lines",nullptr,nullptr,"vs","vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&vs,&errors)) ||
+			FAILED(vr::dxbc_checksum::compile_signed(shader,sizeof(shader)-1,"spatial-lines",nullptr,nullptr,"ps","ps_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&ps,&errors)) ||
 			FAILED(device->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vs_)) ||
 			FAILED(device->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&ps_)) ||
 			FAILED(device->CreateDeferredContext(0,&deferred_))) return false;

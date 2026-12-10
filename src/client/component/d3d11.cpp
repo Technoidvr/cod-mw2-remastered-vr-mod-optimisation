@@ -9,6 +9,7 @@
 #include "gui/gui.hpp"
 #include "d3d11.hpp"
 #include "dxvk_runtime.hpp"
+#include "vr/dxbc_checksum.hpp"
 #include "d3d11/swap_chain_hook.hpp"
 #include "d3d11/texture_diagnostics.hpp"
 
@@ -1928,8 +1929,18 @@ namespace d3d11
 		utils::hook::detour create_hull_shader_hook;
 		utils::hook::detour create_compute_shader_hook;
 
+		template <typename LoadDef>
+		void ensure_load_def_dxbc_checksum(LoadDef* load_def) noexcept
+		{
+			if (load_def != nullptr && load_def->program != nullptr && load_def->programSize >= 32u)
+			{
+				vr::dxbc_checksum::ensure_valid(load_def->program, load_def->programSize);
+			}
+		}
+
 		void create_pixel_shader_stub(game::GfxPixelShaderLoadDef* load_def, game::MaterialPixelShader* shader)
 		{
+			ensure_load_def_dxbc_checksum(load_def);
 			create_pixel_shader_hook.invoke<void>(load_def, shader);
 			
 			if (shader->prog.ps != nullptr)
@@ -1941,6 +1952,7 @@ namespace d3d11
 
 		void create_vertex_shader_stub(game::GfxVertexShaderLoadDef* load_def, game::MaterialVertexShader* shader)
 		{
+			ensure_load_def_dxbc_checksum(load_def);
 			create_vertex_shader_hook.invoke<void>(load_def, shader);
 
 			if (shader->prog.vs != nullptr)
@@ -1952,6 +1964,7 @@ namespace d3d11
 
 		void create_domain_shader_stub(game::GfxDomainShaderLoadDef* load_def, game::MaterialDomainShader* shader)
 		{
+			ensure_load_def_dxbc_checksum(load_def);
 			create_domain_shader_hook.invoke<void>(load_def, shader);
 
 			if (shader->prog.ds != nullptr)
@@ -1963,6 +1976,7 @@ namespace d3d11
 
 		void create_hull_shader_stub(game::GfxHullShaderLoadDef* load_def, game::MaterialHullShader* shader)
 		{
+			ensure_load_def_dxbc_checksum(load_def);
 			create_hull_shader_hook.invoke<void>(load_def, shader);
 
 			if (shader->prog.hs != nullptr)
@@ -1974,6 +1988,7 @@ namespace d3d11
 
 		void create_compute_shader_stub(game::GfxComputeShaderLoadDef* load_def, game::ComputeShader* shader)
 		{
+			ensure_load_def_dxbc_checksum(load_def);
 			create_compute_shader_hook.invoke<void>(load_def, shader);
 			
 			if (shader->prog.cs != nullptr)

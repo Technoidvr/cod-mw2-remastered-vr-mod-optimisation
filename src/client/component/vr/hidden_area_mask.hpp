@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dxbc_checksum.hpp"
 #include "engine_stereo_bridge.hpp"
 #include "native_conversion_command_list.hpp"
 #include "render_tuning.hpp"
@@ -131,7 +132,7 @@ namespace vr::hidden_area_mask
 
 			Microsoft::WRL::ComPtr<ID3DBlob> vs_blob;
 			Microsoft::WRL::ComPtr<ID3DBlob> error_blob;
-			if (FAILED(D3DCompile(vertex_shader_source,
+			if (FAILED(vr::dxbc_checksum::compile_signed(vertex_shader_source,
 					sizeof(vertex_shader_source) - 1,
 					"hidden-area-mask",
 					nullptr,

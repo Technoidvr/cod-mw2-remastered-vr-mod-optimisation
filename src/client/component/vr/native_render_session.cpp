@@ -2,6 +2,7 @@
 #include "diagnostics/wait_timing.hpp"
 
 
+#include "dxbc_checksum.hpp"
 #include "native_render_session.hpp"
 #include "diagnostics.hpp"
 #include "engine_stereo_gpu_timing.hpp"
@@ -136,7 +137,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 			if (device == nullptr) return E_POINTER;
 			Microsoft::WRL::ComPtr<ID3DBlob> vertex_bytecode;
 			Microsoft::WRL::ComPtr<ID3DBlob> compile_errors;
-			auto result = D3DCompile(conversion_vertex_shader_source,
+			auto result = vr::dxbc_checksum::compile_signed(conversion_vertex_shader_source,
 				sizeof(conversion_vertex_shader_source) - 1, "h2v-native-format-vs", nullptr,
 				nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
 				&vertex_bytecode, &compile_errors);
@@ -147,7 +148,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 
 			Microsoft::WRL::ComPtr<ID3DBlob> pixel_bytecode;
 			compile_errors.Reset();
-			result = D3DCompile(conversion_pixel_shader_source,
+			result = vr::dxbc_checksum::compile_signed(conversion_pixel_shader_source,
 				sizeof(conversion_pixel_shader_source) - 1, "h2v-native-format-ps", nullptr,
 				nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
 				&pixel_bytecode, &compile_errors);

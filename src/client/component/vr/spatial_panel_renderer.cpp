@@ -5,6 +5,7 @@
 #include "presentation_options.hpp"
 #include "native_conversion_command_list.hpp"
 #include <d3dcompiler.h>
+#include "dxbc_checksum.hpp"
 #pragma comment(lib, "d3dcompiler.lib")
 
 namespace vr::spatial_panel
@@ -218,7 +219,7 @@ float4 recording_ps(Vertex v) : SV_Target {
 				shader_bytecode result;
 				Microsoft::WRL::ComPtr<ID3DBlob> errors;
 				const auto compile=[&](const char* entry,const char* target,Microsoft::WRL::ComPtr<ID3DBlob>& output) {
-					const auto hr=D3DCompile(shader,sizeof(shader)-1,"spatial-panel",nullptr,nullptr,
+					const auto hr=vr::dxbc_checksum::compile_signed(shader,sizeof(shader)-1,"spatial-panel",nullptr,nullptr,
 						entry,target,D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&output,errors.ReleaseAndGetAddressOf());
 					if(FAILED(hr)){result.compile_result=hr;result.failed_entry=entry;}
 					return SUCCEEDED(hr);

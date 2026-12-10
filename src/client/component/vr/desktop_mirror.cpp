@@ -9,6 +9,7 @@
 #include "component/console.hpp"
 #include "game/game.hpp"
 #include <d3dcompiler.h>
+#include "dxbc_checksum.hpp"
 #include <atomic>
 
 namespace vr::desktop_mirror
@@ -69,7 +70,7 @@ namespace vr::desktop_mirror
 			{
 				Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
 				const D3D_SHADER_MACRO macros[]{{"STABILIZED","1"},{nullptr,nullptr}};
-				resources.error=D3DCompile(pixel_shader,sizeof(pixel_shader)-1,"h2v-stabilized-mirror",macros,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+				resources.error=vr::dxbc_checksum::compile_signed(pixel_shader,sizeof(pixel_shader)-1,"h2v-stabilized-mirror",macros,nullptr,"main","ps_4_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
 				if(SUCCEEDED(resources.error))resources.error=device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&resources.stabilized_shader);
 				if(FAILED(resources.error))return false;
 				D3D11_BUFFER_DESC desc{};desc.ByteWidth=48;desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
@@ -100,7 +101,7 @@ namespace vr::desktop_mirror
 			if (!resources.shader)
 			{
 				Microsoft::WRL::ComPtr<ID3DBlob> code, errors;
-				resources.error = D3DCompile(pixel_shader, sizeof(pixel_shader) - 1,
+				resources.error = vr::dxbc_checksum::compile_signed(pixel_shader, sizeof(pixel_shader) - 1,
 					"h2v-desktop-mirror", nullptr, nullptr, "main", "ps_4_0",
 					D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
 				if (FAILED(resources.error) && errors) console::error("[VR] desktop mirror shader: %s\n",

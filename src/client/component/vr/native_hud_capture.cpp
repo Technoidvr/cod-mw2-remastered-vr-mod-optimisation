@@ -33,6 +33,7 @@
 #include <utils/hook_validation.hpp>
 #include <utils/io.hpp>
 #include <d3dcompiler.h>
+#include "dxbc_checksum.hpp"
 
 // Native HUD capture supplies functional stereo layers in every client build.
 // Optional readback/export diagnostics remain separately disabled below.
@@ -948,7 +949,7 @@ namespace vr::native_hud_capture
 					gpu.alpha_attempted=true;Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
 					constexpr char shader[]="float4 main():SV_Target{return float4(0,0,0,1);}";
 					D3D11_BLEND_DESC alpha{};alpha.RenderTarget[0].RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALPHA;
-					if(SUCCEEDED(D3DCompile(shader,sizeof(shader)-1,"native-opaque-coverage",nullptr,nullptr,"main","ps_5_0",0,0,&code,&errors)))
+					if(SUCCEEDED(vr::dxbc_checksum::compile_signed(shader,sizeof(shader)-1,"native-opaque-coverage",nullptr,nullptr,"main","ps_5_0",0,0,&code,&errors)))
 						s.graphics.device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.opaque_alpha);
 					s.graphics.device->CreateBlendState(&alpha,&gpu.alpha_only);
 				}
@@ -964,7 +965,7 @@ namespace vr::native_hud_capture
 				{
 					gpu.text_fade_attempted=true;Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
 					constexpr char shader[]="cbuffer Fade:register(b0){float4 color;} float4 main():SV_Target{return color;}";
-					if(SUCCEEDED(D3DCompile(shader,sizeof(shader)-1,"native-text-fade",nullptr,nullptr,"main","ps_5_0",0,0,&code,&errors)))
+					if(SUCCEEDED(vr::dxbc_checksum::compile_signed(shader,sizeof(shader)-1,"native-text-fade",nullptr,nullptr,"main","ps_5_0",0,0,&code,&errors)))
 						s.graphics.device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&gpu.text_fade);
 					D3D11_BUFFER_DESC buffer{};buffer.ByteWidth=16;buffer.Usage=D3D11_USAGE_DYNAMIC;
 					buffer.BindFlags=D3D11_BIND_CONSTANT_BUFFER;buffer.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;

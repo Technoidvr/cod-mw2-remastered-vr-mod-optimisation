@@ -2,6 +2,7 @@
 #include "texture_blit.hpp"
 #include "native_conversion_command_list.hpp"
 #include <d3dcompiler.h>
+#include "dxbc_checksum.hpp"
 #pragma comment(lib, "d3dcompiler.lib")
 
 namespace vr::texture_blit
@@ -304,7 +305,7 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 		    (validated_device_ && validated_device_.Get() != device))
 			reset();
 		Microsoft::WRL::ComPtr<ID3DBlob> vertex, pixel, easu_pixel, rcas_pixel, errors;
-		if (FAILED(D3DCompile(vertex_source,
+		if (FAILED(vr::dxbc_checksum::compile_signed(vertex_source,
 		                      sizeof(vertex_source) - 1,
 		                      "texture-blit",
 		                      nullptr,
@@ -315,7 +316,7 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 		                      0,
 		                      &vertex,
 		                      &errors)) ||
-		    FAILED(D3DCompile(pixel_source,
+		    FAILED(vr::dxbc_checksum::compile_signed(pixel_source,
 		                      sizeof(pixel_source) - 1,
 		                      "texture-blit",
 		                      nullptr,
@@ -326,7 +327,7 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 		                      0,
 		                      &pixel,
 		                      &errors)) ||
-		    FAILED(D3DCompile(easu_pixel_source,
+		    FAILED(vr::dxbc_checksum::compile_signed(easu_pixel_source,
 		                      sizeof(easu_pixel_source) - 1,
 		                      "texture-blit-easu",
 		                      nullptr,
@@ -337,7 +338,7 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 		                      0,
 		                      &easu_pixel,
 		                      &errors)) ||
-		    FAILED(D3DCompile(rcas_pixel_source,
+		    FAILED(vr::dxbc_checksum::compile_signed(rcas_pixel_source,
 		                      sizeof(rcas_pixel_source) - 1,
 		                      "texture-blit-rcas",
 		                      nullptr,
