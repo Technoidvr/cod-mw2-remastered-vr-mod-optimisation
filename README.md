@@ -1,14 +1,28 @@
-# OptiLord — Optimized VR Edition for MW2 Campaign Remastered (Based on Overlord Beta 8)
+# OptiLord VR Pack — Hub + MW2CR (`v0.9.0`) + MWR (`v0.2.0`)
 
-**OptiLord** is an independently maintained community performance fork (**`v0.8.2`**; release lineage: `v0.1.0` → `v0.2.0` → `v0.3.0` → `v0.4.0` → `v0.5.0` → `v0.6.0` → `v0.7.0` → `v0.8.0` → `v0.8.1` → `v0.8.2`) by **[TechnoidVR](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation)** for *Call of Duty: Modern Warfare 2 Campaign Remastered* VR, built on **Overlord VR Beta 8**.
+**OptiLord** is an independently maintained community performance fork by **[TechnoidVR](https://github.com/Technoidvr)** combining unified VR launching/configuration (**OptiLord VR Hub**) with performance-focused VR editions for *Call of Duty: Modern Warfare 2 Campaign Remastered* (**`v0.9.0`**; lineage: `v0.1.0` → `v0.2.0` → `v0.3.0` → `v0.4.0` → `v0.5.0` → `v0.6.0` → `v0.7.0` → `v0.8.0` → `v0.8.1` → `v0.8.2` → `v0.9.0`) and *Call of Duty: Modern Warfare Remastered* (**`v0.2.0`**).
 
-Huge thanks to **[Aeka0](https://github.com/Aeka0)**, original creator of **[Overlord VR](https://github.com/Aeka0/Overlord)**, for the foundational VR mod without which this project would not exist.
+Huge thanks to:
+- **[Aeka0](https://github.com/Aeka0)**, original creator of **[Overlord VR](https://github.com/Aeka0/Overlord)** (*MW2 Campaign Remastered* VR).
+- **[lesan0622](https://github.com/lesan0622)**, creator of **[MWR-VR](https://github.com/lesan0622/MWR-VR)** (*Modern Warfare Remastered* VR).
 
 > **SteamVR compatibility note:** To preserve existing SteamVR profiles, manifests, and controller bindings, the game client executable remains named **`overlord.exe`** (`application_key: "overlord"`, manifest `overlord.vrmanifest`, launcher/SteamVR display title `OptiLord (Overlord VR)`).
 
+## All-in-One Downloads ([Releases](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases))
+
+All binaries for **OptiLord VR Hub**, **MW2CR**, and **MWR** are hosted together on the unified **[Releases](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases)** page:
+
+| Package | Game / Role | Highlights |
+| --- | --- | --- |
+| **`OptiLord-VR-Hub.exe`** *(Base — start here)* | Unified Launcher & VR Settings Configurator (**MW1R + MW2CR**) | Auto-detects MW1R & MW2CR installs, exposes FSR 1.0, DXVK, and AER (`90 Hz / 120 Hz`), and saves directly to `config.cfg`. |
+| **`OptiLord-v0.9.0-Setup.exe`** / **`OptiLord-v0.9.0.zip`** | *CoD: MW2 Campaign Remastered* VR (`v0.9.0`) | Built on **Overlord Beta 8** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR (`h2-mod/dxvk` bundled), and Alternate Eye Rendering (AER). |
+| **`OptiLord-MWR-v0.2.0-Setup.exe`** / **`OptiLord-MWR-v0.2.0.zip`** | *CoD: Modern Warfare Remastered* VR (`v0.2.0`) | Built on **MWR-VR** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR, and Alternate Eye Rendering (AER). ([MWR C++ source repo](https://github.com/Technoidvr/cod-mw1-remastered-vr-mod-optimisation)) |
+
 ## Highlights & Performance Architecture
 
-OptiLord focuses on maximizing CPU/GPU frame pacing (especially on Ryzen processors and AMD/NVIDIA DX11 drivers), cutting memory/TLS overhead, eliminating texture-streaming stutters, and improving VR gameplay reliability while staying compatible with **Overlord Beta 8** (see [CHANGELOG.md](CHANGELOG.md), [OPTIMIZATIONS.md](OPTIMIZATIONS.md), and [OPTIMIZATIONS_FR.md](OPTIMIZATIONS_FR.md)):
+OptiLord focuses on maximizing CPU/GPU frame pacing (especially on Ryzen processors and AMD/NVIDIA DX11/Vulkan drivers), cutting memory/TLS overhead, eliminating texture-streaming stutters, and improving VR gameplay reliability across **MW2CR (`Overlord Beta 8`)** and **MWR (`MWR-VR`)** (see [CHANGELOG.md](CHANGELOG.md), [OPTIMIZATIONS.md](OPTIMIZATIONS.md), and [OPTIMIZATIONS_FR.md](OPTIMIZATIONS_FR.md)):
+
+- **AMD FidelityFX FSR 1.0, DXVK Vulkan OpenXR & AER (`v0.9.0` MW2CR / `v0.2.0` MWR)**: Native two-pass AMD FidelityFX **FSR 1.0** (**EASU** 12-tap spatial upscaler + **RCAS** 5-tap contrast-adaptive sharpening, `vr_fsr`) inside `texture_blit` working cleanly on both D3D11 and Vulkan; side-by-side **DXVK Vulkan renderer** (`vr_dxvk`, OpenXR only) with `XR_KHR_vulkan_enable` + `VkFormat <-> DXGI_FORMAT` swapchain interop reducing DX11 driver CPU overhead; experimental **Alternate Eye Rendering** (`vr_alternateEye`, OpenXR only, best at 90 Hz / 120 Hz) preserving per-eye temporal/TAA history and ATW poses; and the updated all-in-one **OptiLord VR Hub** (**Performance** section saving straight into `players2/h2-mod/config.cfg` for MW2CR and `overlord-mwr/profile/players2/config.cfg` for MWR).
 
 - **Underbarrel Left-Hand Retention Fix (`v0.8.2`)**: Honored `vr_supportGripLock` (`true` by default) and `vr_weaponGripMode = toggle` across M203, GP-25, and Masterkey underbarrel grips (`underbarrel_runtime.cpp`, `weapon_carry_runtime.cpp`), suspended/rebased instead of dropping the support hand during brief tracking blips, >150 ms hitches, or pauses, and clamped empty M203 `shared_slider()` (`constraints.hpp`) when aiming close.
 - **Riot Shield Defense & CheyTac M200 Bolt-Locking Fixes (`v0.8.1`)**: Fixed bullets hitting the oversized 30×30 native player collider (`g_entities[0]`) before a held VR Riot Shield (`native_shield.cpp`, `shield_trace.hpp`), kept shield defense active through brief optical HMD occlusion (using `controller_input::latest()` without requiring `aim.valid`), lowered shield bash threshold (`3.0` → `1.9 m/s`), and made CheyTac M200 / Intervention bolt locking fluid via single-step corner-turning, wider forward/lock detents, outward-drift compensation, and reliable slow release-frame locking (`rotating_bolt_gesture.hpp`, `manual_bolt.hpp`, `physical_reload_gesture.hpp`).
@@ -27,6 +41,7 @@ OptiLord focuses on maximizing CPU/GPU frame pacing (especially on Ryzen process
 
 | OptiLord Version | Upstream Base | Key Highlights |
 | --- | --- | --- |
+| **`v0.9.0`** *(current)* | Overlord Beta 8 *(+ MWR `v0.2.0` in unified pack)* | **AMD FSR 1.0, DXVK Vulkan OpenXR, AER & All-in-One Hub**: native two-pass EASU + RCAS `vr_fsr` in `texture_blit`, side-by-side DXVK (`vr_dxvk`, `h2-mod/dxvk/` bundled, OpenXR `VkFormat <-> DXGI_FORMAT` interop), experimental Alternate Eye Rendering (`vr_alternateEye`, 90/120 Hz recommended), and unified `OptiLord-VR-Hub.exe` with MW1R + MW2CR Performance settings. |
 | **`v0.8.2`** *(current)* | Overlord Beta 8 | **Underbarrel Left-Hand Retention Fix**: honors `vr_supportGripLock` and `vr_weaponGripMode = toggle` across M203/GP-25/Masterkey grips, survives brief tracking blips/hitches/pauses (`suspend_grip()` + stroke rebase), and clamps empty M203 `shared_slider()` within `breakaway`. |
 | **`v0.8.1`** | Overlord Beta 8 | **Riot Shield Defense & CheyTac M200 Bolt-Locking Fixes**: extends `BulletTrace` / `cone_damage` limit past the local player's 30×30 AABB with world-wall check, tolerates optical HMD occlusion (`grip` IMU valid without `aim.valid`), lowers shield bash threshold (`1.9 m/s` / `0.07 m`), and fixes CheyTac M200 bolt locking (corner turn from `travel <= 0.10`, outward drift scaling, wider closing detent `0.12`, release-frame lock completion). |
 | **`v0.8.0`** | Overlord Beta 8 | **OpenXR Pose-Sync & Late-Frame Fixes, CPU Hot-Path Relief & `1024px` Sun Shadows**: staged `head_pose_bridge` handoff synced with `engine_stereo_bridge` eliminating head jitter on minor FPS dips, elapsed-time gate for `pending_presents >= 4` with `SyncInterval = 0`, `1024px` sun shadow reuse fix, conditional `map_patches` write, lock-free `prepare_frame()` / `is_enabled()` / cached dvars, O(1) `ladder_scene`, staggered `scheduler::loop()`, 500 ms locomotion hitch tolerance, and `pairs.csv` A/B capture diagnostics. |
@@ -40,19 +55,26 @@ OptiLord focuses on maximizing CPU/GPU frame pacing (especially on Ryzen process
 
 ## Quick Install Guide
 
-1. Make sure you have a complete, legally owned installation of *Call of Duty: Modern Warfare 2 Campaign Remastered* (exit the game and close **MSI Afterburner** / RivaTuner).
-2. Choose an installation option from the **[Releases](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases)** page:
-   - **Option 1 (Recommended): 1-Click Installer (`OptiLord-v0.8.2-Setup.exe`)** — Run `OptiLord-v0.8.2-Setup.exe`, confirm or browse to your MW2CR root folder (beside `MW2CR.exe`), optionally toggle the Desktop shortcut, and install. Obsolete/stale Overlord and OptiLord binaries are wiped cleanly while game data and `players2/` campaign saves stay untouched, and `OptiLord-Uninstall.exe` is registered in Windows Apps (`HKCU`) for 1-click removal.
-   - **Option 2: Manual Archive (`OptiLord-v0.8.2.7z`)** — Extract **all contents** directly into your MW2CR root folder (beside `MW2CR.exe`), keeping the directory structure (`overlord.exe`, `openxr_loader.dll`, `overlord.vrmanifest`, `h2-mod/`, `steamvr/`, `vr_input/`). If upgrading manually over an older build, remove obsolete `overlord.exe`, `overlord.pdb`, `h2-mod/`, `steamvr/`, and `vr_input/` files first. *Reminder: the executable remains named **`overlord.exe`** for SteamVR compatibility.*
+1. Make sure you have a complete, legally owned installation of *Call of Duty: Modern Warfare 2 Campaign Remastered* and/or *Call of Duty: Modern Warfare Remastered* (exit the game and close **MSI Afterburner** / RivaTuner).
+2. Download the files you need from the unified **[Releases](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases)** page:
+   - **Step A — Download the base Hub (`OptiLord-VR-Hub.exe`)**: Put `OptiLord-VR-Hub.exe` anywhere convenient as your central launcher & VR settings configurator for both **MW1R** and **MW2CR**.
+   - **Step B (Recommended) — 1-Click Installers**:
+     - For **MW2CR**: run **`OptiLord-v0.9.0-Setup.exe`**, confirm or browse to your MW2CR root folder (beside `MW2CR.exe`), and install (`h2-mod/dxvk/` included).
+     - For **MWR**: run **`OptiLord-MWR-v0.2.0-Setup.exe`**, confirm or browse to your MWR root folder, and install.
+     - Both setups wipe obsolete binaries cleanly while preserving game data and campaign saves, and register `OptiLord-Uninstall.exe` in Windows Apps (`HKCU`) for 1-click removal.
+   - **Step B (Alternative) — Manual Archives (`OptiLord-v0.9.0.zip` / `OptiLord-MWR-v0.2.0.zip`)**: Extract **all contents** directly into your game root folder keeping the directory structure (`overlord.exe`, `openxr_loader.dll`, `overlord.vrmanifest`, `h2-mod/`, `steamvr/`, `vr_input/`). If upgrading manually over an older build, remove obsolete `overlord.exe`, `overlord.pdb`, `h2-mod/`, `steamvr/`, and `vr_input/` files first. *Reminder: the executable remains named **`overlord.exe`** for SteamVR compatibility.*
 3. Power on your VR headset and wake both controllers (**OpenXR** is recommended — e.g., Virtual Desktop/VDXR or Steam Link/SteamVR; **OpenVR** is available as a backup in VR Settings).
-4. Launch **`overlord.exe`** (or the Desktop shortcut), disable risky game settings if needed (*Shader Preloading*, *SSAA*, shadow caches — available as a one-click option under *VR Settings > Debug* or prior to launch), and click **Play** / **Singleplayer**.
+4. Configure VR Performance settings in **`OptiLord-VR-Hub.exe`** (or launch **`overlord.exe`** directly), disable risky game settings if needed (*Shader Preloading*, *SSAA*, shadow caches), and click **Play** / **Singleplayer**.
 
 ## Recommended Settings for Dense Missions (e.g., *Wolverines!*)
 
-In the launcher, open **VR Settings → Basics → Performance**:
+In **OptiLord VR Hub** (or the in-game launcher **VR Settings → Performance**):
 
 | Setting (`Dvar`) | Recommended Value | Effect & Behavior |
 | --- | --- | --- |
+| **AMD FidelityFX FSR 1.0** (`vr_fsr`) | **Enabled** *(with `vr_renderScale` 75%–90%)* | Uses 12-tap **EASU** spatial upscaling + 5-tap **RCAS** sharpening inside `texture_blit` on both D3D11 and DXVK OpenXR. |
+| **DXVK Vulkan Renderer** (`vr_dxvk`) | **Enabled** *(OpenXR only)* | Routes the game through side-by-side DXVK (`h2-mod/dxvk/`) with OpenXR Vulkan swapchain interop to cut DX11 driver CPU overhead and improve frame pacing. |
+| **Alternate Eye Rendering** (`vr_alternateEye`) | **Optional / Experimental** *(90 Hz or 120 Hz recommended)* | Renders alternating left/right eyes per engine frame with per-eye temporal/TAA history and ATW poses to relieve heavy GPU/render bottlenecks. OpenXR only. |
 | **Render scale** (`vr_renderScale`) | **`80%` – `90%`** | Scales internal 3D stereo scene resolution (`50%`–`120%`) for major GPU relief in heavy outdoor scenes while keeping the OpenXR swapchain and VR HUD sharp. Applies on restart or `vr_reinit`. |
 | **FidelityFX CAS sharpening** (`vr_sharpening`) | **`35%` – `50%`** | Applies 5-tap linear HDR AMD FidelityFX Contrast Adaptive Sharpening (`0%`–`100%`) to restore crisp detail after upscaling. Applies live with no restart. |
 | **Hidden area mesh** (`vr_hiddenAreaMesh`) | **Enabled** *(default)* | Pre-stamps the OpenXR headset lens visibility mask (`XR_KHR_visibility_mask`) into reverse-Z depth to skip shading invisible peripheral pixels. |
