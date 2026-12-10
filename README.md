@@ -14,9 +14,9 @@ All binaries for **OptiLord VR Hub**, **MW2CR**, and **MWR** are hosted together
 
 | Package | Game / Role | Highlights |
 | --- | --- | --- |
-| **`OptiLord-VR-Hub.exe`** *(Base — start here)* | Unified Launcher & VR Settings Configurator (**MW1R + MW2CR**) | Auto-detects MW1R & MW2CR installs, exposes FSR 1.0, DXVK, and AER (`90 Hz / 120 Hz`), and saves directly to `config.cfg`. |
-| **`OptiLord-v0.9.0-Setup.exe`** / **`OptiLord-v0.9.0.zip`** | *CoD: MW2 Campaign Remastered* VR (`v0.9.0`) | Built on **Overlord Beta 8** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR (`h2-mod/dxvk` bundled), and Alternate Eye Rendering (AER). |
-| **`OptiLord-MWR-v0.2.0-Setup.exe`** / **`OptiLord-MWR-v0.2.0.zip`** | *CoD: Modern Warfare Remastered* VR (`v0.2.0`) | Built on **MWR-VR** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR, and Alternate Eye Rendering (AER). ([MWR C++ source repo](https://github.com/Technoidvr/cod-mw1-remastered-vr-mod-optimisation)) |
+| **`OptiLord-VR-Hub.exe`** *(Recommended — only file needed)* | Unified All-in-One Launcher, Installer/Updater & VR Settings (**MW1R + MW2CR**) | Auto-detects MW1R & MW2CR installs, downloads/installs/updates/uninstalls both mods in 1 click (saves preserved), puts Essentials & Performance upfront (`FSR 1.0`, `DXVK`, `AER`), and launches **directly into VR** without an extra launcher window. |
+| **`OptiLord-v0.9.0-Setup.exe`** / **`OptiLord-v0.9.0.zip`** *(Offline / auto-fetched by Hub)* | *CoD: MW2 Campaign Remastered* VR (`v0.9.0`) | Built on **Overlord Beta 8** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR (`h2-mod/dxvk` bundled), and Alternate Eye Rendering (AER). |
+| **`OptiLord-MWR-v0.2.0-Setup.exe`** / **`OptiLord-MWR-v0.2.0.zip`** *(Offline / auto-fetched by Hub)* | *CoD: Modern Warfare Remastered* VR (`v0.2.0`) | Built on **MWR-VR** — Native AMD FSR 1.0 (EASU + RCAS), DXVK Vulkan OpenXR, and Alternate Eye Rendering (AER). ([MWR C++ source repo](https://github.com/Technoidvr/cod-mw1-remastered-vr-mod-optimisation)) |
 
 ## Highlights & Performance Architecture
 
@@ -56,15 +56,14 @@ OptiLord focuses on maximizing CPU/GPU frame pacing (especially on Ryzen process
 ## Quick Install Guide
 
 1. Make sure you have a complete, legally owned installation of *Call of Duty: Modern Warfare 2 Campaign Remastered* and/or *Call of Duty: Modern Warfare Remastered* (exit the game and close **MSI Afterburner** / RivaTuner).
-2. Download the files you need from the unified **[Releases](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases)** page:
-   - **Step A — Download the base Hub (`OptiLord-VR-Hub.exe`)**: Put `OptiLord-VR-Hub.exe` anywhere convenient as your central launcher & VR settings configurator for both **MW1R** and **MW2CR**.
-   - **Step B (Recommended) — 1-Click Installers**:
-     - For **MW2CR**: run **`OptiLord-v0.9.0-Setup.exe`**, confirm or browse to your MW2CR root folder (beside `MW2CR.exe`), and install (`h2-mod/dxvk/` included).
-     - For **MWR**: run **`OptiLord-MWR-v0.2.0-Setup.exe`**, confirm or browse to your MWR root folder, and install.
-     - Both setups wipe obsolete binaries cleanly while preserving game data and campaign saves, and register `OptiLord-Uninstall.exe` in Windows Apps (`HKCU`) for 1-click removal.
-   - **Step B (Alternative) — Manual Archives (`OptiLord-v0.9.0.zip` / `OptiLord-MWR-v0.2.0.zip`)**: Extract **all contents** directly into your game root folder keeping the directory structure (`overlord.exe`, `openxr_loader.dll`, `overlord.vrmanifest`, `h2-mod/`, `steamvr/`, `vr_input/`). If upgrading manually over an older build, remove obsolete `overlord.exe`, `overlord.pdb`, `h2-mod/`, `steamvr/`, and `vr_input/` files first. *Reminder: the executable remains named **`overlord.exe`** for SteamVR compatibility.*
+2. **Recommended (1-File All-in-One)**: Download **only [`OptiLord-VR-Hub.exe`](https://github.com/Technoidvr/cod-mw2-remastered-vr-mod-optimisation/releases)** from the unified Releases page and run it:
+   - It automatically detects your **MW1R** and **MW2CR** folders and checks the latest GitHub versions.
+   - Click **Install / Update** to automatically download, cleanly install, or update the mod in 1 click (your saves in `players2/` / `overlord-mwr/profile/` stay untouched).
+   - Tune **Essentials & Performance** (`FSR 1.0`, `DXVK`, `AER 90/120 Hz`, Render Scale, Sharpening) upfront, or open **Advanced Options & Maintenance Tools** to uninstall cleanly or access the native Overlord launcher.
+   - Click **Play in VR** to launch directly into VR (`-singleplayer -launcher-start`), skipping any intermediate launcher window.
+   - *(Offline / Manual alternatives)*: you can also run **`OptiLord-v0.9.0-Setup.exe`** / **`OptiLord-MWR-v0.2.0-Setup.exe`** standalone, or extract **`OptiLord-v0.9.0.zip`** / **`OptiLord-MWR-v0.2.0.zip`** into your game root folder. *Reminder: the client executable remains named **`overlord.exe`** for SteamVR compatibility.*
 3. Power on your VR headset and wake both controllers (**OpenXR** is recommended — e.g., Virtual Desktop/VDXR or Steam Link/SteamVR; **OpenVR** is available as a backup in VR Settings).
-4. Configure VR Performance settings in **`OptiLord-VR-Hub.exe`** (or launch **`overlord.exe`** directly), disable risky game settings if needed (*Shader Preloading*, *SSAA*, shadow caches), and click **Play** / **Singleplayer**.
+4. Disable risky in-game settings if needed (*Shader Preloading*, *SSAA*, shadow caches), then click **Play in VR** directly inside **`OptiLord-VR-Hub.exe`**.
 
 ## Recommended Settings for Dense Missions (e.g., *Wolverines!*)
 
