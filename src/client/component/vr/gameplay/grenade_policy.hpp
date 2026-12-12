@@ -41,7 +41,7 @@ namespace vr::gameplay::grenades
 		const float multiplier=std::clamp(gain,settings::grenade_throw_speed.min,settings::grenade_throw_speed.max)*
 			(type==kind::football?std::clamp(football_gain,settings::football_throw_speed.min,settings::football_throw_speed.max):1.f);
 		const float speed=hands::length(raw);if(speed<=0)return {};
-		const float admitted=std::min({speed,units*15.f,9000.f/multiplier});
+		const float admitted=std::min({speed,units*18.f,9000.f/multiplier});
 		return hands::scale(raw,admitted/speed*multiplier);
 	}
 	inline float stowed_scale(kind type,hands::vec half_extent,float units)noexcept

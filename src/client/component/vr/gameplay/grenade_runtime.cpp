@@ -552,12 +552,13 @@ namespace vr::gameplay::grenades
 			}
 			else
 			{
-				item.motion.reset();
+				if(s.reference!=f.input.reference_generation)
+					item.motion.reset();
 				item.mouth.reset();
 				item.trigger.reset();
 				s.mouth_puller = false;
 				item.pull_delta = {};
-			} // Missing/inferred geometry cannot retain an old impulse or bite.
+			} // Generation change invalidates prior motion samples; brief overhead occlusion decays via 180ms staleness.
 			if(s.stage==phase::safe && (i>=chest_count || tokens[i]!=s.weapon || !native::available(s.weapon))){s.stow();continue;}
 			const auto grip=hi::input(s.holder,hi::button::grip);
 			if(grip.release || (f.input.squeeze[h].active && !f.input.squeeze[h].down))

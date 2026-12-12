@@ -104,7 +104,13 @@ namespace vr::gameplay::grenades::native
 			obstruction=trace.hitType==1?trace.hitId:-1;
 			// Start outside the obstruction. An NPC must still receive the real
 			// moving projectile through native hitbox/damage/pain handling.
-			if(npc)++actor_clearances;else{velocity={};++world_clearances;}
+			if(npc)++actor_clearances;else
+			{
+				const hands::vec normal{trace.normal[0],trace.normal[1],trace.normal[2]};
+				const float inward=hands::dot(velocity,normal);
+				if(inward<0.f)velocity=hands::sub(velocity,hands::scale(normal,inward));
+				++world_clearances;
+			}
 		}
 		if(!committed){if(!debit(weapon))return false;committed=true;}
 		// Witnessed stock ABI: parent, start, velocity, weapon, rotation flag,

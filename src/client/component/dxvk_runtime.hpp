@@ -103,14 +103,24 @@ namespace dxvk_runtime
 		// on the desktop mirror swap chain: no latency sleep (NV low latency),
 		// no frame-rate limiter and no forced v-sync. Options the user already set
 		// in DXVK_CONFIG come later and win.
+		const auto directory = detail::bundle_directory();
 		{
-			std::wstring config = L"dxvk.latencySleep = False; dxgi.maxFrameRate = 0; dxgi.syncInterval = 0";
+			const auto cache_dir = directory.parent_path() / L"cache";
+			std::error_code ec;
+			std::filesystem::create_directories(cache_dir, ec);
+			wchar_t existing_env[16]{};
+			if (GetEnvironmentVariableW(L"DXVK_STATE_CACHE", existing_env, 16) == 0)
+				SetEnvironmentVariableW(L"DXVK_STATE_CACHE", L"1");
+			wchar_t existing_path[MAX_PATH]{};
+			if (GetEnvironmentVariableW(L"DXVK_STATE_CACHE_PATH", existing_path, MAX_PATH) == 0 && !cache_dir.empty())
+				SetEnvironmentVariableW(L"DXVK_STATE_CACHE_PATH", cache_dir.c_str());
+
+			std::wstring config = L"dxvk.enableGraphicsPipelineLibrary = Auto; dxvk.numCompilerThreads = 4; dxvk.latencySleep = False; dxgi.maxFrameRate = 0; dxgi.syncInterval = 0";
 			wchar_t existing[1024]{};
 			if (const auto length = GetEnvironmentVariableW(L"DXVK_CONFIG", existing, 1024); length > 0 && length < 1024)
 				config += L"; " + std::wstring(existing, length);
 			SetEnvironmentVariableW(L"DXVK_CONFIG", config.c_str());
 		}
-		const auto directory = detail::bundle_directory();
 		const auto dxgi = detail::load_side_by_side(directory / L"dxgi.dll");
 		const auto d3d11 = detail::load_side_by_side(directory / L"d3d11.dll");
 		entry_points points{};
