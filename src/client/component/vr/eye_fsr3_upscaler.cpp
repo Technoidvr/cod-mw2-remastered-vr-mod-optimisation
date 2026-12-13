@@ -187,6 +187,7 @@ namespace vr::eye_fsr3_upscaler
 			std::array<dx12_eye_state, 2> eyes{};
 			std::string provider_version{"unknown"};
 			std::string available_versions{"unknown"};
+			std::vector<std::uint64_t> version_ids{};
 			bool device_ready{};
 
 			[[nodiscard]] bool ensure_dlls(std::atomic<const char*>& reason_out) noexcept
@@ -230,6 +231,7 @@ namespace vr::eye_fsr3_upscaler
 				fence_counter = 0;
 				provider_version = "unknown";
 				available_versions = "unknown";
+				version_ids.clear();
 				device_ready = false;
 			}
 
@@ -313,7 +315,8 @@ namespace vr::eye_fsr3_upscaler
 				}
 
 				bound_d11_device = d11_dev;
-				detail::query_ffx_versions(api, d12_device.Get(), available_versions);
+				detail::query_ffx_versions(api, d12_device.Get(), available_versions, version_ids);
+				detail::log_fsr("DX12 device ready: available=[%s]", available_versions.c_str());
 				device_ready = true;
 				return true;
 			}
@@ -325,13 +328,15 @@ namespace vr::eye_fsr3_upscaler
 				const std::uint32_t display_h,
 				const DXGI_FORMAT color_format,
 				const bool hdr,
+				const int version_index,
 				std::atomic<const char*>& reason_out) noexcept
 			{
 				auto& e = eyes[eye_index];
 				if (e.ffx_ctx && e.cmd_alloc && e.cmd_list && e.fence_event &&
 				    e.hist.render_w == render_w && e.hist.render_h == render_h &&
 				    e.hist.display_w == display_w && e.hist.display_h == display_h &&
-				    e.hist.color_format == color_format && e.hist.hdr == hdr)
+				    e.hist.color_format == color_format && e.hist.hdr == hdr &&
+				    e.hist.version_index == version_index)
 				{
 					return true;
 				}
@@ -393,10 +398,20 @@ namespace vr::eye_fsr3_upscaler
 					return false;
 				}
 
+				ffxOverrideVersion override_desc{};
+				override_desc.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+				override_desc.header.pNext = nullptr;
+
 				ffxCreateBackendDX12Desc backend_desc{};
 				backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
 				backend_desc.header.pNext = nullptr;
 				backend_desc.device = d12_device.Get();
+
+				if (version_index >= 0 && static_cast<std::size_t>(version_index) < version_ids.size())
+				{
+					override_desc.versionId = version_ids[static_cast<std::size_t>(version_index)];
+					backend_desc.header.pNext = &override_desc.header;
+				}
 
 				ffxCreateContextDescUpscale create_desc{};
 				create_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
@@ -404,12 +419,13 @@ namespace vr::eye_fsr3_upscaler
 				create_desc.flags = detail::build_upscale_context_flags(hdr);
 				create_desc.maxRenderSize = {render_w, render_h};
 				create_desc.maxUpscaleSize = {display_w, display_h};
-				create_desc.fpMessage = nullptr;
+				create_desc.fpMessage = &detail::ffx_message_callback;
 
 				const auto rc = api.create_context(&e.ffx_ctx, &create_desc.header, nullptr);
 				if (rc != FFX_API_RETURN_OK || !e.ffx_ctx)
 				{
 					reason_out.store("ffxCreateContext(DX12 Upscale) failed", std::memory_order_relaxed);
+					detail::log_fsr("ffxCreateContext(DX12) eye=%u failed rc=%u", eye_index, rc);
 					e.reset(api, shared_fence_d12.Get());
 					return false;
 				}
@@ -420,7 +436,15 @@ namespace vr::eye_fsr3_upscaler
 				e.hist.display_h = display_h;
 				e.hist.color_format = color_format;
 				e.hist.hdr = hdr;
+				e.hist.version_index = version_index;
 				detail::query_ffx_provider(api, e.ffx_ctx, provider_version);
+				detail::log_fsr("DX12 context created: eye=%u provider=%s %ux%u->%ux%u",
+					eye_index,
+					provider_version.c_str(),
+					render_w,
+					render_h,
+					display_w,
+					display_h);
 				return true;
 			}
 		};
@@ -431,6 +455,7 @@ namespace vr::eye_fsr3_upscaler
 
 		game::dvar_t* fsr3_enabled_dvar{};
 		game::dvar_t* fsr3_sharpness_dvar{};
+		game::dvar_t* fsr3_version_dvar{};
 		std::atomic_bool alive{false};
 
 		[[nodiscard]] bool upscale_eye_dx12(const std::uint32_t eye,
@@ -442,6 +467,7 @@ namespace vr::eye_fsr3_upscaler
 			const DXGI_FORMAT uav_fmt,
 			const bool hdr,
 			const float sharpness,
+			const int version_index,
 			const eye_motion_vectors::eye_inputs& mv_in,
 			ID3D11Texture2D*& out_upscaled) noexcept
 		{
@@ -454,6 +480,7 @@ namespace vr::eye_fsr3_upscaler
 				    display_height,
 				    uav_fmt,
 				    hdr,
+				    version_index,
 				    stats.last_reason))
 			{
 				stats.failures.fetch_add(1, std::memory_order_relaxed);
@@ -493,6 +520,7 @@ namespace vr::eye_fsr3_upscaler
 				src_desc.Height,
 				display_width,
 				display_height,
+				hdr,
 				sharpness,
 				mv_in,
 				e.hist,
@@ -611,6 +639,7 @@ namespace vr::eye_fsr3_upscaler
 		const float sharpness = fsr3_sharpness_dvar
 			? std::clamp(fsr3_sharpness_dvar->current.value, 0.0f, 1.0f)
 			: 0.35f;
+		const int version_index = fsr3_version_dvar ? fsr3_version_dvar->current.integer : -1;
 
 		bool is_dxvk = false;
 		const bool vk_ok = detail::try_upscale_eye_vk(eye,
@@ -622,6 +651,7 @@ namespace vr::eye_fsr3_upscaler
 			uav_fmt,
 			hdr,
 			sharpness,
+			version_index,
 			mv_in,
 			stats,
 			out_upscaled,
@@ -638,6 +668,7 @@ namespace vr::eye_fsr3_upscaler
 			uav_fmt,
 			hdr,
 			sharpness,
+			version_index,
 			mv_in,
 			out_upscaled);
 	}
@@ -657,6 +688,12 @@ namespace vr::eye_fsr3_upscaler
 				1.0f,
 				game::DVAR_FLAG_SAVED,
 				"Sharpness for AMD FSR 3.1 / FSR 4 upscaler");
+			fsr3_version_dvar = dvars::register_int("vr_fsr3Version",
+				-1,
+				-1,
+				15,
+				game::DVAR_FLAG_NONE,
+				"Override FidelityFX upscaler provider index (-1 = auto)");
 
 			alive.store(true, std::memory_order_release);
 

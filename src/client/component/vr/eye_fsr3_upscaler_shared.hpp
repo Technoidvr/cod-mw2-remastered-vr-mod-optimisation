@@ -13,13 +13,58 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <string>
 
 namespace vr::eye_fsr3_upscaler::detail
 {
+	inline void log_fsr(const char* fmt, ...) noexcept
+	{
+		static std::mutex log_mutex;
+		static std::atomic_uint32_t line_count{0};
+		static bool truncated_once = false;
+
+		const auto n = line_count.fetch_add(1, std::memory_order_relaxed);
+		if (n >= 256u)
+			return;
+
+		const std::lock_guard lock(log_mutex);
+		wchar_t exe_path[MAX_PATH]{};
+		std::filesystem::path log_path = L"overlord_fsr.log";
+		if (GetModuleFileNameW(nullptr, exe_path, MAX_PATH) > 0)
+			log_path = std::filesystem::path(exe_path).parent_path() / L"overlord_fsr.log";
+
+		const wchar_t* mode = truncated_once ? L"a" : L"w";
+		truncated_once = true;
+
+		FILE* fp = nullptr;
+		if (_wfopen_s(&fp, log_path.c_str(), mode) != 0 || !fp)
+			return;
+
+		char msg[1024]{};
+		va_list args;
+		va_start(args, fmt);
+		std::vsnprintf(msg, sizeof(msg), fmt, args);
+		va_end(args);
+
+		std::fprintf(fp, "[%llu] %s\n", static_cast<unsigned long long>(GetTickCount64()), msg);
+		std::fclose(fp);
+	}
+
+	inline void ffx_message_callback(const std::uint32_t type, const wchar_t* message)
+	{
+		if (!message)
+			return;
+		char utf8[512]{};
+		WideCharToMultiByte(CP_UTF8, 0, message, -1, utf8, static_cast<int>(sizeof(utf8) - 1), nullptr, nullptr);
+		log_fsr("[FFX-%s] %s", type == FFX_API_MESSAGE_TYPE_ERROR ? "ERR" : "WARN", utf8);
+	}
+
 	struct ffx_dll_api
 	{
 		HMODULE loader_mod{};
@@ -63,6 +108,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			if (!loader_mod)
 			{
 				reason_out.store(not_found_msg, std::memory_order_relaxed);
+				log_fsr("LoadLibrary failed: %s (err=%lu)", not_found_msg, GetLastError());
 				return false;
 			}
 
@@ -78,6 +124,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			if (!create_context || !destroy_context || !dispatch)
 			{
 				reason_out.store("missing exports in FidelityFX loader DLL", std::memory_order_relaxed);
+				log_fsr("Missing exports in FidelityFX loader DLL");
 				return false;
 			}
 
@@ -90,9 +137,16 @@ namespace vr::eye_fsr3_upscaler::detail
 	{
 		std::uint32_t flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED |
 			FFX_UPSCALE_ENABLE_DEPTH_INFINITE |
-			FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+			FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
 		if (hdr)
-			flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
+		{
+			flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE |
+				FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+		}
+		else
+		{
+			flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+		}
 		return flags;
 	}
 
@@ -104,8 +158,10 @@ namespace vr::eye_fsr3_upscaler::detail
 		std::uint32_t display_h{};
 		DXGI_FORMAT color_format{DXGI_FORMAT_UNKNOWN};
 		bool hdr{};
+		int version_index{-1};
 		std::uint64_t last_pair_id{};
 		bool has_last_pair{};
+		bool logged_first_dispatch{};
 		std::chrono::steady_clock::time_point last_time{};
 
 		void reset() noexcept
@@ -116,8 +172,10 @@ namespace vr::eye_fsr3_upscaler::detail
 			display_h = 0;
 			color_format = DXGI_FORMAT_UNKNOWN;
 			hdr = false;
+			version_index = -1;
 			last_pair_id = 0;
 			has_last_pair = false;
+			logged_first_dispatch = false;
 		}
 	};
 
@@ -126,6 +184,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		const std::uint32_t render_h,
 		const std::uint32_t display_w,
 		const std::uint32_t display_h,
+		const bool hdr,
 		const float sharpness,
 		const eye_motion_vectors::eye_inputs& mv_in,
 		const eye_history_tracker& tracker,
@@ -160,14 +219,16 @@ namespace vr::eye_fsr3_upscaler::detail
 		desc.cameraFar = mv_in.near_plane_meters;
 		desc.cameraFovAngleVertical = mv_in.fov_vertical_rad;
 		desc.viewSpaceToMetersFactor = 1.0f;
-		desc.flags = 0u;
+		desc.flags = hdr ? 0u : FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
 	}
 
 	inline void query_ffx_versions(const ffx_dll_api& api,
 		void* device_ptr,
-		std::string& available_out) noexcept
+		std::string& available_out,
+		std::vector<std::uint64_t>& ids_out) noexcept
 	{
 		available_out = "unknown";
+		ids_out.clear();
 		if (!api.query || !device_ptr)
 			return;
 
@@ -192,11 +253,12 @@ namespace vr::eye_fsr3_upscaler::detail
 		available_out.clear();
 		for (std::size_t i = 0; i < static_cast<std::size_t>(count) && i < cap; ++i)
 		{
+			ids_out.push_back(ids[i]);
 			if (!names[i])
 				continue;
 			if (!available_out.empty())
 				available_out += ", ";
-			available_out += names[i];
+			available_out += std::to_string(i) + ":" + names[i];
 		}
 		if (available_out.empty())
 			available_out = "none";
@@ -243,6 +305,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		DXGI_FORMAT uav_fmt,
 		bool hdr,
 		float sharpness,
+		int version_index,
 		const eye_motion_vectors::eye_inputs& mv_in,
 		shared_stats& stats,
 		ID3D11Texture2D*& out_upscaled,

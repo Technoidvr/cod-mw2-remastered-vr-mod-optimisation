@@ -154,6 +154,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			std::array<vk_eye_state, 2> eyes{};
 			std::string provider_version{"unknown"};
 			std::string available_versions{"unknown"};
+			std::vector<std::uint64_t> version_ids{};
 			bool device_ready{};
 
 			[[nodiscard]] bool ensure_dlls(std::atomic<const char*>& reason_out) noexcept
@@ -202,6 +203,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				bound_d11_device.Reset();
 				provider_version = "unknown";
 				available_versions = "unknown";
+				version_ids.clear();
 				device_ready = false;
 			}
 
@@ -236,7 +238,11 @@ namespace vr::eye_fsr3_upscaler::detail
 				binding = detected;
 				vk_dev_ctx = {binding.device, binding.physical, &khr_fallback_get_device_proc};
 				bound_d11_device = d11_dev;
-				query_ffx_versions(api, &vk_dev_ctx, available_versions);
+				query_ffx_versions(api, &vk_dev_ctx, available_versions, version_ids);
+				log_fsr("VK device ready: vkDevice=%p queueFamily=%u available=[%s]",
+					static_cast<void*>(binding.device),
+					binding.queue_family,
+					available_versions.c_str());
 				device_ready = true;
 				return true;
 			}
@@ -250,6 +256,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				const std::uint32_t display_h,
 				const DXGI_FORMAT color_format,
 				const bool hdr,
+				const int version_index,
 				std::atomic<const char*>& reason_out) noexcept
 			{
 				auto& e = eyes[eye_index];
@@ -257,7 +264,8 @@ namespace vr::eye_fsr3_upscaler::detail
 				    e.fence != VK_NULL_HANDLE && e.output_d11 &&
 				    e.hist.render_w == render_w && e.hist.render_h == render_h &&
 				    e.hist.display_w == display_w && e.hist.display_h == display_h &&
-				    e.hist.color_format == color_format && e.hist.hdr == hdr)
+				    e.hist.color_format == color_format && e.hist.hdr == hdr &&
+				    e.hist.version_index == version_index)
 				{
 					return true;
 				}
@@ -323,10 +331,20 @@ namespace vr::eye_fsr3_upscaler::detail
 					d11_ctx->ClearUnorderedAccessViewFloat(init_uav.Get(), zeros);
 				}
 
+				ffxOverrideVersion override_desc{};
+				override_desc.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+				override_desc.header.pNext = nullptr;
+
 				ffxCreateBackendVKDesc backend_desc{};
 				backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
 				backend_desc.header.pNext = nullptr;
 				backend_desc.deviceContext = vk_dev_ctx;
+
+				if (version_index >= 0 && static_cast<std::size_t>(version_index) < version_ids.size())
+				{
+					override_desc.versionId = version_ids[static_cast<std::size_t>(version_index)];
+					backend_desc.header.pNext = &override_desc.header;
+				}
 
 				ffxCreateContextDescUpscale create_desc{};
 				create_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
@@ -334,12 +352,21 @@ namespace vr::eye_fsr3_upscaler::detail
 				create_desc.flags = build_upscale_context_flags(hdr);
 				create_desc.maxRenderSize = {render_w, render_h};
 				create_desc.maxUpscaleSize = {display_w, display_h};
-				create_desc.fpMessage = nullptr;
+				create_desc.fpMessage = &ffx_message_callback;
 
 				const auto rc = api.create_context(&e.ffx_ctx, &create_desc.header, nullptr);
 				if (rc != FFX_API_RETURN_OK || !e.ffx_ctx)
 				{
 					reason_out.store("ffxCreateContext(VK Upscale) failed", std::memory_order_relaxed);
+					log_fsr("ffxCreateContext(VK) eye=%u failed rc=%u render=%ux%u display=%ux%u flags=0x%x verIdx=%d",
+						eye_index,
+						rc,
+						render_w,
+						render_h,
+						display_w,
+						display_h,
+						create_desc.flags,
+						version_index);
 					e.reset(api, vk, binding.device);
 					return false;
 				}
@@ -350,7 +377,18 @@ namespace vr::eye_fsr3_upscaler::detail
 				e.hist.display_h = display_h;
 				e.hist.color_format = color_format;
 				e.hist.hdr = hdr;
+				e.hist.version_index = version_index;
 				query_ffx_provider(api, e.ffx_ctx, provider_version);
+				log_fsr("VK context created: eye=%u provider=%s %ux%u->%ux%u hdr=%d flags=0x%x verIdx=%d",
+					eye_index,
+					provider_version.c_str(),
+					render_w,
+					render_h,
+					display_w,
+					display_h,
+					hdr ? 1 : 0,
+					create_desc.flags,
+					version_index);
 				return true;
 			}
 		};
@@ -369,6 +407,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		const DXGI_FORMAT uav_fmt,
 		const bool hdr,
 		const float sharpness,
+		const int version_index,
 		const eye_motion_vectors::eye_inputs& mv_in,
 		shared_stats& stats,
 		ID3D11Texture2D*& out_upscaled,
@@ -394,6 +433,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			    display_height,
 			    uav_fmt,
 			    hdr,
+			    version_index,
 			    stats.last_reason))
 		{
 			stats.failures.fetch_add(1, std::memory_order_relaxed);
@@ -528,6 +568,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			src_desc.Height,
 			display_width,
 			display_height,
+			hdr,
 			sharpness,
 			mv_in,
 			e.hist,
@@ -589,7 +630,35 @@ namespace vr::eye_fsr3_upscaler::detail
 		{
 			stats.failures.fetch_add(1, std::memory_order_relaxed);
 			stats.last_reason.store("ffxDispatch(VK Upscale) failed", std::memory_order_relaxed);
+			log_fsr("VK dispatch failed: eye=%u rc=%u end_res=%d", eye, rc, static_cast<int>(end_res));
 			return false;
+		}
+
+		if (!e.hist.logged_first_dispatch)
+		{
+			e.hist.logged_first_dispatch = true;
+			log_fsr(
+				"VK dispatch OK: eye=%u color(vkFmt=%d layout=%d ffxFmt=%u usage=0x%x) "
+				"depth(vkFmt=%d layout=%d ffxFmt=%u) mv(vkFmt=%d layout=%d ffxFmt=%u) "
+				"out(vkFmt=%d layout=%d ffxFmt=%u usage=0x%x) fov=%.3f near=%.4f dFlags=0x%x",
+				eye,
+				static_cast<int>(color_vk.info.format),
+				static_cast<int>(color_vk.layout),
+				color_ffx_desc.format,
+				color_ffx_desc.usage,
+				static_cast<int>(depth_vk.info.format),
+				static_cast<int>(depth_vk.layout),
+				depth_ffx_desc.format,
+				static_cast<int>(mv_vk.info.format),
+				static_cast<int>(mv_vk.layout),
+				mv_ffx_desc.format,
+				static_cast<int>(out_vk.info.format),
+				static_cast<int>(out_vk.layout),
+				out_ffx_desc.format,
+				out_ffx_desc.usage,
+				mv_in.fov_vertical_rad,
+				mv_in.near_plane_meters,
+				dispatch_desc.flags);
 		}
 
 		VkSubmitInfo submit_info{};
