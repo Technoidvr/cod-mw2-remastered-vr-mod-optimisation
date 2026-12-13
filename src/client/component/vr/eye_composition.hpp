@@ -84,6 +84,7 @@ namespace vr::eye_composition
 	enum class layer : unsigned
 	{
 		world_equipment,
+		motion_vectors,
 		weapon_guides,
 		optics,
 		weapon_display,
