@@ -304,14 +304,12 @@ namespace vr::eye_fsr3_upscaler::detail
 					return false;
 				}
 
-				const DXGI_FORMAT output_format = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : color_format;
-
 				D3D11_TEXTURE2D_DESC out_desc{};
 				out_desc.Width = display_w;
 				out_desc.Height = display_h;
 				out_desc.MipLevels = 1;
 				out_desc.ArraySize = 1;
-				out_desc.Format = output_format;
+				out_desc.Format = color_format;
 				out_desc.SampleDesc.Count = 1;
 				out_desc.Usage = D3D11_USAGE_DEFAULT;
 				out_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
@@ -325,7 +323,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				// Initialize DXVK's internal VkImage layout before GetVulkanImageInfo queries it.
 				Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> init_uav;
 				D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc{};
-				uav_desc.Format = output_format;
+				uav_desc.Format = color_format;
 				uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 				if (SUCCEEDED(d11_dev->CreateUnorderedAccessView(e.output_d11.Get(), &uav_desc, &init_uav)))
 				{
@@ -630,9 +628,10 @@ namespace vr::eye_fsr3_upscaler::detail
 		const VkResult end_res = vk_backend.vk.end_command_buffer(e.cmd_buf);
 		if (rc != FFX_API_RETURN_OK || end_res != VK_SUCCESS)
 		{
-			stats.failures.fetch_add(1, std::memory_order_relaxed);
+			const auto fail_count = stats.failures.fetch_add(1, std::memory_order_relaxed) + 1;
 			stats.last_reason.store("ffxDispatch(VK Upscale) failed", std::memory_order_relaxed);
-			log_fsr("VK dispatch failed: eye=%u rc=%u end_res=%d", eye, rc, static_cast<int>(end_res));
+			if (fail_count <= 8u)
+				log_fsr("VK dispatch failed: eye=%u rc=%u end_res=%d", eye, rc, static_cast<int>(end_res));
 			return false;
 		}
 
