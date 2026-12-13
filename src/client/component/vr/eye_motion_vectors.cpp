@@ -3,6 +3,7 @@
 #include "eye_motion_vectors.hpp"
 #include "eye_composition.hpp"
 #include "engine_stereo_view.hpp"
+#include "render_tuning.hpp"
 #include "dxbc_checksum.hpp"
 #include "native_conversion_command_list.hpp"
 #include "component/command.hpp"
@@ -834,6 +835,7 @@ float4 ps(VsOut input) : SV_Target
 			hist.device_generation = event.device_generation;
 			hist.valid = true;
 
+			const auto jitter = render_tuning::sample_fsr3_jitter(event.pair_id);
 			auto& out_eye = published_inputs[event.eye];
 			out_eye.motion_vectors = pipeline.eyes[event.eye].mv_texture.Get();
 			out_eye.motion_vectors_srv = pipeline.eyes[event.eye].mv_srv.Get();
@@ -844,6 +846,9 @@ float4 ps(VsOut input) : SV_Target
 			out_eye.pair_id = event.pair_id;
 			out_eye.fov_vertical_rad = fov_vertical_rad;
 			out_eye.near_plane_meters = near_plane_meters;
+			out_eye.jitter_x = jitter.px_x;
+			out_eye.jitter_y = jitter.px_y;
+			out_eye.jitter_active = jitter.active;
 			out_eye.valid = true;
 
 			dispatches.fetch_add(1, std::memory_order_relaxed);

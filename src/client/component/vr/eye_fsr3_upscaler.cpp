@@ -2,6 +2,7 @@
 
 #include "eye_fsr3_upscaler.hpp"
 #include "eye_fsr3_upscaler_shared.hpp"
+#include "render_tuning.hpp"
 #include "component/command.hpp"
 #include "component/console.hpp"
 #include "game/dvars.hpp"
@@ -192,6 +193,7 @@ namespace vr::eye_fsr3_upscaler
 			std::string provider_version{"unknown"};
 			std::string available_versions{"unknown"};
 			std::vector<std::uint64_t> version_ids{};
+			std::vector<std::string> version_names{};
 			bool device_ready{};
 
 			[[nodiscard]] bool ensure_dlls(std::atomic<const char*>& reason_out) noexcept
@@ -236,6 +238,7 @@ namespace vr::eye_fsr3_upscaler
 				provider_version = "unknown";
 				available_versions = "unknown";
 				version_ids.clear();
+				version_names.clear();
 				device_ready = false;
 			}
 
@@ -319,7 +322,8 @@ namespace vr::eye_fsr3_upscaler
 				}
 
 				bound_d11_device = d11_dev;
-				detail::query_ffx_versions(api, d12_device.Get(), available_versions, version_ids);
+				detail::query_ffx_versions(
+					api, d12_device.Get(), available_versions, version_ids, version_names);
 				detail::log_fsr("DX12 device ready: available=[%s]", available_versions.c_str());
 				device_ready = true;
 				return true;
@@ -332,6 +336,7 @@ namespace vr::eye_fsr3_upscaler
 				const std::uint32_t display_h,
 				const DXGI_FORMAT color_format,
 				const bool hdr,
+				const bool jitter_active,
 				const int version_index,
 				std::atomic<const char*>& reason_out) noexcept
 			{
@@ -340,6 +345,7 @@ namespace vr::eye_fsr3_upscaler
 				    e.hist.render_w == render_w && e.hist.render_h == render_h &&
 				    e.hist.display_w == display_w && e.hist.display_h == display_h &&
 				    e.hist.color_format == color_format && e.hist.hdr == hdr &&
+				    e.hist.jitter_active == jitter_active &&
 				    e.hist.version_index == version_index)
 				{
 					return true;
@@ -413,13 +419,18 @@ namespace vr::eye_fsr3_upscaler
 				d11_context4->UpdateSubresource(
 					e.exposure_d11.Get(), 0, nullptr, &exp_one, sizeof(float), sizeof(float));
 
+				ffxCreateContextDescUpscaleVersion version_desc{};
+				version_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+				version_desc.header.pNext = nullptr;
+				version_desc.version = FFX_UPSCALER_VERSION;
+
 				ffxOverrideVersion override_desc{};
 				override_desc.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-				override_desc.header.pNext = nullptr;
+				override_desc.header.pNext = &version_desc.header;
 
 				ffxCreateBackendDX12Desc backend_desc{};
 				backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
-				backend_desc.header.pNext = nullptr;
+				backend_desc.header.pNext = &version_desc.header;
 				backend_desc.device = d12_device.Get();
 
 				if (version_index >= 0 && static_cast<std::size_t>(version_index) < version_ids.size())
@@ -431,7 +442,7 @@ namespace vr::eye_fsr3_upscaler
 				ffxCreateContextDescUpscale create_desc{};
 				create_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
 				create_desc.header.pNext = &backend_desc.header;
-				create_desc.flags = detail::build_upscale_context_flags(hdr);
+				create_desc.flags = detail::build_upscale_context_flags(hdr, jitter_active);
 				create_desc.maxRenderSize = {render_w, render_h};
 				create_desc.maxUpscaleSize = {display_w, display_h};
 				create_desc.fpMessage = &detail::ffx_message_callback;
@@ -451,6 +462,7 @@ namespace vr::eye_fsr3_upscaler
 				e.hist.display_h = display_h;
 				e.hist.color_format = color_format;
 				e.hist.hdr = hdr;
+				e.hist.jitter_active = jitter_active;
 				e.hist.version_index = version_index;
 				detail::query_ffx_provider(api, e.ffx_ctx, provider_version);
 				detail::log_fsr("DX12 context created: eye=%u provider=%s %ux%u->%ux%u",
@@ -471,6 +483,7 @@ namespace vr::eye_fsr3_upscaler
 		game::dvar_t* fsr3_enabled_dvar{};
 		game::dvar_t* fsr3_sharpness_dvar{};
 		game::dvar_t* fsr3_version_dvar{};
+		game::dvar_t* fsr3_jitter_dvar{};
 		std::atomic_bool alive{false};
 
 		[[nodiscard]] bool upscale_eye_dx12(const std::uint32_t eye,
@@ -495,6 +508,7 @@ namespace vr::eye_fsr3_upscaler
 				    display_height,
 				    uav_fmt,
 				    hdr,
+				    mv_in.jitter_active,
 				    version_index,
 				    stats.last_reason))
 			{
@@ -608,6 +622,7 @@ namespace vr::eye_fsr3_upscaler
 		eye_motion_vectors::set_required_by_upscaler(enabled);
 		if (!enabled)
 		{
+			render_tuning::fsr3_jitter_active.store(false, std::memory_order_release);
 			stats.last_reason.store("disabled (vr_fsr3 = 0)", std::memory_order_relaxed);
 			return false;
 		}
@@ -656,6 +671,12 @@ namespace vr::eye_fsr3_upscaler
 			? std::clamp(fsr3_sharpness_dvar->current.value, 0.0f, 1.0f)
 			: 0.35f;
 		const int version_index = fsr3_version_dvar ? fsr3_version_dvar->current.integer : -1;
+		const bool want_jitter = fsr3_jitter_dvar && fsr3_jitter_dvar->current.enabled;
+
+		render_tuning::fsr3_render_width.store(src_desc.Width, std::memory_order_release);
+		render_tuning::fsr3_render_height.store(src_desc.Height, std::memory_order_release);
+		render_tuning::fsr3_display_width.store(display_width, std::memory_order_release);
+		render_tuning::fsr3_jitter_active.store(want_jitter, std::memory_order_release);
 
 		bool is_dxvk = false;
 		const bool vk_ok = detail::try_upscale_eye_vk(eye,
@@ -710,6 +731,10 @@ namespace vr::eye_fsr3_upscaler
 				15,
 				game::DVAR_FLAG_NONE,
 				"Override FidelityFX upscaler provider index (-1 = auto)");
+			fsr3_jitter_dvar = dvars::register_bool("vr_fsr3Jitter",
+				true,
+				game::DVAR_FLAG_SAVED,
+				"Enable Halton 2,3 sub-pixel projection jitter per eye for FSR temporal upscaling");
 
 			alive.store(true, std::memory_order_release);
 
@@ -760,6 +785,7 @@ namespace vr::eye_fsr3_upscaler
 		void pre_destroy() override
 		{
 			alive.store(false, std::memory_order_release);
+			render_tuning::fsr3_jitter_active.store(false, std::memory_order_release);
 			eye_motion_vectors::set_required_by_upscaler(false);
 			detail::shutdown_vk();
 			const std::lock_guard lock(dx12_mutex);

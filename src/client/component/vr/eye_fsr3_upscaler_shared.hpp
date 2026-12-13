@@ -133,7 +133,9 @@ namespace vr::eye_fsr3_upscaler::detail
 		}
 	};
 
-	[[nodiscard]] inline std::uint32_t build_upscale_context_flags(const bool hdr) noexcept
+	[[nodiscard]] inline std::uint32_t build_upscale_context_flags(
+		const bool hdr,
+		const bool jitter_cancellation) noexcept
 	{
 		std::uint32_t flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED |
 			FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
@@ -144,6 +146,10 @@ namespace vr::eye_fsr3_upscaler::detail
 		else
 		{
 			flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+		}
+		if (jitter_cancellation)
+		{
+			flags |= FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
 		}
 		return flags;
 	}
@@ -156,6 +162,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		std::uint32_t display_h{};
 		DXGI_FORMAT color_format{DXGI_FORMAT_UNKNOWN};
 		bool hdr{};
+		bool jitter_active{};
 		int version_index{-1};
 		std::uint64_t last_pair_id{};
 		bool has_last_pair{};
@@ -170,6 +177,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			display_h = 0;
 			color_format = DXGI_FORMAT_UNKNOWN;
 			hdr = false;
+			jitter_active = false;
 			version_index = -1;
 			last_pair_id = 0;
 			has_last_pair = false;
@@ -202,7 +210,7 @@ namespace vr::eye_fsr3_upscaler::detail
 
 		desc.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 		desc.header.pNext = nullptr;
-		desc.jitterOffset = {0.0f, 0.0f};
+		desc.jitterOffset = {mv_in.jitter_x, mv_in.jitter_y};
 		desc.motionVectorScale = {
 			static_cast<float>(render_w),
 			static_cast<float>(render_h)};
@@ -223,10 +231,12 @@ namespace vr::eye_fsr3_upscaler::detail
 	inline void query_ffx_versions(const ffx_dll_api& api,
 		void* device_ptr,
 		std::string& available_out,
-		std::vector<std::uint64_t>& ids_out) noexcept
+		std::vector<std::uint64_t>& ids_out,
+		std::vector<std::string>& names_out) noexcept
 	{
 		available_out = "unknown";
 		ids_out.clear();
+		names_out.clear();
 		if (!api.query || !device_ptr)
 			return;
 
@@ -252,6 +262,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		for (std::size_t i = 0; i < static_cast<std::size_t>(count) && i < cap; ++i)
 		{
 			ids_out.push_back(ids[i]);
+			names_out.emplace_back(names[i] ? names[i] : "");
 			if (!names[i])
 				continue;
 			if (!available_out.empty())

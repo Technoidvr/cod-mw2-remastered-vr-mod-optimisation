@@ -16,6 +16,9 @@ namespace vr::eye_motion_vectors
 		std::uint64_t pair_id{};
 		float fov_vertical_rad{1.5707963f};
 		float near_plane_meters{0.0254f};
+		float jitter_x{};
+		float jitter_y{};
+		bool jitter_active{};
 		bool valid{};
 	};
 

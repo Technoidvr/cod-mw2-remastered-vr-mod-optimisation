@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 
 #include "engine_stereo_view.hpp"
+#include "render_tuning.hpp"
 #include "stabilization.hpp"
 
 #include <algorithm>
@@ -169,7 +170,8 @@ namespace vr::engine_stereo_view
 
 		bool write_projection(std::array<std::uint8_t, h2_view_slot_size>& bytes,
 			const float tan_left, const float tan_right, const float tan_down,
-			const float tan_up, const float reverse_z_scale) noexcept
+			const float tan_up, const float reverse_z_scale,
+			const float jitter_ndc_x = 0.0f, const float jitter_ndc_y = 0.0f) noexcept
 		{
 			const auto width = tan_right - tan_left;
 			const auto height = tan_up - tan_down;
@@ -182,8 +184,8 @@ namespace vr::engine_stereo_view
 			std::array<float, 16> matrix{};
 			matrix[0] = 2.0f / width;
 			matrix[5] = 2.0f / height;
-			matrix[8] = static_cast<float>(-(double(tan_right) + tan_left) / width);
-			matrix[9] = static_cast<float>(-(double(tan_up) + tan_down) / height);
+			matrix[8] = static_cast<float>(-(double(tan_right) + tan_left) / width) + jitter_ndc_x;
+			matrix[9] = static_cast<float>(-(double(tan_up) + tan_down) / height) + jitter_ndc_y;
 			matrix[11] = 1.0f;
 			matrix[14] = reverse_z_scale;
 			if (matrix[0]<=0 || matrix[5]<=0 ||
@@ -231,9 +233,10 @@ namespace vr::engine_stereo_view
 
 			const auto& projection = config.eyes[config.view_eye];
 			const auto reverse_z_scale = vr_near_distance(natural,config.half_eye_offset_units);
+			const auto jitter = render_tuning::sample_fsr3_jitter(config.pair_id);
 			return write_projection(output.bytes, projection.tan_left,
 				projection.tan_right, projection.tan_down, projection.tan_up,
-				reverse_z_scale);
+				reverse_z_scale, jitter.ndc_x, jitter.ndc_y);
 		}
 	}
 

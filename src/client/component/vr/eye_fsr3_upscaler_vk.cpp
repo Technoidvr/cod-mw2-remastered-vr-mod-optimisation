@@ -1,7 +1,9 @@
 #include <std_include.hpp>
 
+#include "eye_fsr3_upscaler.hpp"
 #include "eye_fsr3_upscaler_shared.hpp"
 #include "openxr_vulkan.hpp"
+#include <utils/hook.hpp>
 
 #if H2V_OPENXR_HEADERS_AVAILABLE
 #include "../../../../deps/ffx_api/api/include/vk/ffx_api_vk.h"
@@ -10,17 +12,198 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace vr::eye_fsr3_upscaler::detail
 {
 #if H2V_OPENXR_HEADERS_AVAILABLE
 	namespace
 	{
+		std::atomic_bool g_vk_ml_coop_enabled{false};
+		std::atomic_bool g_vk_ml_fp8_enabled{false};
+		utils::hook::detour g_vk_create_device_detour;
+		PFN_vkEnumerateDeviceExtensionProperties g_vk_enum_dev_ext{};
+		PFN_vkGetPhysicalDeviceFeatures2 g_vk_get_phys_features2{};
+
+		constexpr VkStructureType vk_stype_shader_float8_features_ext =
+			static_cast<VkStructureType>(1000567000);
+		constexpr const char* vk_ext_shader_float8_name = "VK_EXT_shader_float8";
+
+		struct vk_shader_float8_features_ext
+		{
+			VkStructureType sType{vk_stype_shader_float8_features_ext};
+			void* pNext{nullptr};
+			VkBool32 shaderFloat8{VK_FALSE};
+			VkBool32 shaderFloat8CooperativeMatrix{VK_FALSE};
+		};
+
+		[[nodiscard]] bool has_pnext_stype(const void* pnext, const VkStructureType stype) noexcept
+		{
+			for (const auto* cur = static_cast<const VkBaseInStructure*>(pnext); cur != nullptr;
+			     cur = cur->pNext)
+			{
+				if (cur->sType == stype)
+					return true;
+			}
+			return false;
+		}
+
+		[[nodiscard]] bool has_create_ext(const VkDeviceCreateInfo* info, const char* name) noexcept
+		{
+			if (!info || !info->ppEnabledExtensionNames || !name)
+				return false;
+			for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i)
+			{
+				if (info->ppEnabledExtensionNames[i] &&
+				    std::strcmp(info->ppEnabledExtensionNames[i], name) == 0)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		VkResult VKAPI_CALL vk_create_device_hook(VkPhysicalDevice physical_device,
+			const VkDeviceCreateInfo* create_info,
+			const VkAllocationCallbacks* allocator,
+			VkDevice* out_device)
+		{
+			if (!create_info || !physical_device || !g_vk_enum_dev_ext || !g_vk_get_phys_features2)
+			{
+				return g_vk_create_device_detour.invoke<VkResult>(
+					physical_device, create_info, allocator, out_device);
+			}
+
+			std::uint32_t ext_count = 0;
+			g_vk_enum_dev_ext(physical_device, nullptr, &ext_count, nullptr);
+			std::vector<VkExtensionProperties> avail_exts(ext_count);
+			if (ext_count > 0)
+				g_vk_enum_dev_ext(physical_device, nullptr, &ext_count, avail_exts.data());
+
+			auto phys_supports = [&](const char* name) noexcept -> bool
+			{
+				for (const auto& ext : avail_exts)
+				{
+					if (std::strcmp(ext.extensionName, name) == 0)
+						return true;
+				}
+				return false;
+			};
+
+			const bool has_coop_in_info = has_create_ext(create_info, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+			const bool has_fp8_in_info = has_create_ext(create_info, vk_ext_shader_float8_name);
+			const bool supp_coop = phys_supports(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+			const bool supp_fp8 = phys_supports(vk_ext_shader_float8_name);
+
+			VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop_feat{};
+			coop_feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+			vk_shader_float8_features_ext fp8_feat{};
+			fp8_feat.sType = vk_stype_shader_float8_features_ext;
+
+			VkPhysicalDeviceFeatures2 query_feats{};
+			query_feats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+			if (supp_coop)
+			{
+				coop_feat.pNext = query_feats.pNext;
+				query_feats.pNext = &coop_feat;
+			}
+			if (supp_fp8)
+			{
+				fp8_feat.pNext = query_feats.pNext;
+				query_feats.pNext = &fp8_feat;
+			}
+			if (query_feats.pNext)
+				g_vk_get_phys_features2(physical_device, &query_feats);
+
+			const bool want_coop = supp_coop && coop_feat.cooperativeMatrix == VK_TRUE;
+			const bool want_fp8 = supp_fp8 && fp8_feat.shaderFloat8 == VK_TRUE;
+
+			if (!want_coop && !want_fp8)
+			{
+				log_fsr("VK vkCreateDevice hook: ML extensions unsupported (coop=%d fp8=%d)",
+					supp_coop ? 1 : 0,
+					supp_fp8 ? 1 : 0);
+				return g_vk_create_device_detour.invoke<VkResult>(
+					physical_device, create_info, allocator, out_device);
+			}
+
+			std::vector<const char*> exts;
+			exts.reserve(create_info->enabledExtensionCount + 2u);
+			for (std::uint32_t i = 0; i < create_info->enabledExtensionCount; ++i)
+				exts.push_back(create_info->ppEnabledExtensionNames[i]);
+
+			VkDeviceCreateInfo mod = *create_info;
+			// Note: const_cast only preserves the original chain tail; we never mutate caller structs.
+			void* next_head = const_cast<void*>(create_info->pNext);
+
+			VkPhysicalDeviceCooperativeMatrixFeaturesKHR enable_coop{};
+			enable_coop.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+			enable_coop.cooperativeMatrix = coop_feat.cooperativeMatrix;
+			enable_coop.cooperativeMatrixRobustBufferAccess = coop_feat.cooperativeMatrixRobustBufferAccess;
+
+			vk_shader_float8_features_ext enable_fp8{};
+			enable_fp8.sType = vk_stype_shader_float8_features_ext;
+			enable_fp8.shaderFloat8 = fp8_feat.shaderFloat8;
+			enable_fp8.shaderFloat8CooperativeMatrix = fp8_feat.shaderFloat8CooperativeMatrix;
+
+			bool added_coop = false;
+			bool added_fp8 = false;
+			if (want_coop)
+			{
+				if (!has_coop_in_info)
+					exts.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+				if (!has_pnext_stype(
+					    next_head, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR))
+				{
+					enable_coop.pNext = next_head;
+					next_head = &enable_coop;
+					added_coop = true;
+				}
+			}
+			if (want_fp8)
+			{
+				if (!has_fp8_in_info)
+					exts.push_back(vk_ext_shader_float8_name);
+				if (!has_pnext_stype(next_head, vk_stype_shader_float8_features_ext))
+				{
+					enable_fp8.pNext = next_head;
+					next_head = &enable_fp8;
+					added_fp8 = true;
+				}
+			}
+
+			mod.pNext = next_head;
+			mod.enabledExtensionCount = static_cast<std::uint32_t>(exts.size());
+			mod.ppEnabledExtensionNames = exts.data();
+
+			const VkResult res = g_vk_create_device_detour.invoke<VkResult>(
+				physical_device, &mod, allocator, out_device);
+			if (res == VK_SUCCESS)
+			{
+				g_vk_ml_coop_enabled.store(want_coop, std::memory_order_release);
+				g_vk_ml_fp8_enabled.store(want_fp8, std::memory_order_release);
+				log_fsr("VK vkCreateDevice ML hook enabled: coop=%d(feat=%d) fp8=%d(feat=%d,coopMatFp8=%d)",
+					want_coop ? 1 : 0,
+					added_coop ? 1 : 0,
+					want_fp8 ? 1 : 0,
+					added_fp8 ? 1 : 0,
+					enable_fp8.shaderFloat8CooperativeMatrix == VK_TRUE ? 1 : 0);
+				return res;
+			}
+
+			log_fsr("VK vkCreateDevice ML hook failed (VkResult=%d), retrying unmodified",
+				static_cast<int>(res));
+			return g_vk_create_device_detour.invoke<VkResult>(
+				physical_device, create_info, allocator, out_device);
+		}
+
 		PFN_vkGetDeviceProcAddr g_vk_loader_get_device_proc{};
 
 		PFN_vkVoidFunction VKAPI_CALL khr_fallback_get_device_proc(VkDevice device, const char* name)
@@ -157,6 +340,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			std::string provider_version{"unknown"};
 			std::string available_versions{"unknown"};
 			std::vector<std::uint64_t> version_ids{};
+			std::vector<std::string> version_names{};
 			bool device_ready{};
 
 			[[nodiscard]] bool ensure_dlls(std::atomic<const char*>& reason_out) noexcept
@@ -206,6 +390,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				provider_version = "unknown";
 				available_versions = "unknown";
 				version_ids.clear();
+				version_names.clear();
 				device_ready = false;
 			}
 
@@ -240,10 +425,12 @@ namespace vr::eye_fsr3_upscaler::detail
 				binding = detected;
 				vk_dev_ctx = {binding.device, binding.physical, &khr_fallback_get_device_proc};
 				bound_d11_device = d11_dev;
-				query_ffx_versions(api, &vk_dev_ctx, available_versions, version_ids);
-				log_fsr("VK device ready: vkDevice=%p queueFamily=%u available=[%s]",
+				query_ffx_versions(api, &vk_dev_ctx, available_versions, version_ids, version_names);
+				log_fsr("VK device ready: vkDevice=%p queueFamily=%u mlCoop=%d mlFp8=%d available=[%s]",
 					static_cast<void*>(binding.device),
 					binding.queue_family,
+					g_vk_ml_coop_enabled.load(std::memory_order_acquire) ? 1 : 0,
+					g_vk_ml_fp8_enabled.load(std::memory_order_acquire) ? 1 : 0,
 					available_versions.c_str());
 				device_ready = true;
 				return true;
@@ -258,6 +445,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				const std::uint32_t display_h,
 				const DXGI_FORMAT color_format,
 				const bool hdr,
+				const bool jitter_active,
 				const int version_index,
 				std::atomic<const char*>& reason_out) noexcept
 			{
@@ -267,6 +455,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				    e.hist.render_w == render_w && e.hist.render_h == render_h &&
 				    e.hist.display_w == display_w && e.hist.display_h == display_h &&
 				    e.hist.color_format == color_format && e.hist.hdr == hdr &&
+				    e.hist.jitter_active == jitter_active &&
 				    e.hist.version_index == version_index)
 				{
 					return true;
@@ -351,25 +540,44 @@ namespace vr::eye_fsr3_upscaler::detail
 					d11_ctx->ClearUnorderedAccessViewFloat(init_uav.Get(), zeros);
 				}
 
+				int effective_ver_idx = version_index;
+				if (effective_ver_idx < 0 && !g_vk_ml_coop_enabled.load(std::memory_order_acquire))
+				{
+					for (std::size_t i = 0; i < version_names.size(); ++i)
+					{
+						if (!version_names[i].empty() && version_names[i][0] == '3')
+						{
+							effective_ver_idx = static_cast<int>(i);
+							break;
+						}
+					}
+				}
+
+				ffxCreateContextDescUpscaleVersion version_desc{};
+				version_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+				version_desc.header.pNext = nullptr;
+				version_desc.version = FFX_UPSCALER_VERSION;
+
 				ffxOverrideVersion override_desc{};
 				override_desc.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-				override_desc.header.pNext = nullptr;
+				override_desc.header.pNext = &version_desc.header;
 
 				ffxCreateBackendVKDesc backend_desc{};
 				backend_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
-				backend_desc.header.pNext = nullptr;
+				backend_desc.header.pNext = &version_desc.header;
 				backend_desc.deviceContext = vk_dev_ctx;
 
-				if (version_index >= 0 && static_cast<std::size_t>(version_index) < version_ids.size())
+				if (effective_ver_idx >= 0 &&
+				    static_cast<std::size_t>(effective_ver_idx) < version_ids.size())
 				{
-					override_desc.versionId = version_ids[static_cast<std::size_t>(version_index)];
+					override_desc.versionId = version_ids[static_cast<std::size_t>(effective_ver_idx)];
 					backend_desc.header.pNext = &override_desc.header;
 				}
 
 				ffxCreateContextDescUpscale create_desc{};
 				create_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
 				create_desc.header.pNext = &backend_desc.header;
-				create_desc.flags = build_upscale_context_flags(hdr);
+				create_desc.flags = build_upscale_context_flags(hdr, jitter_active);
 				create_desc.maxRenderSize = {render_w, render_h};
 				create_desc.maxUpscaleSize = {display_w, display_h};
 				create_desc.fpMessage = &ffx_message_callback;
@@ -378,7 +586,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				if (rc != FFX_API_RETURN_OK || !e.ffx_ctx)
 				{
 					reason_out.store("ffxCreateContext(VK Upscale) failed", std::memory_order_relaxed);
-					log_fsr("ffxCreateContext(VK) eye=%u failed rc=%u render=%ux%u display=%ux%u flags=0x%x verIdx=%d",
+					log_fsr("ffxCreateContext(VK) eye=%u failed rc=%u render=%ux%u display=%ux%u flags=0x%x verIdx=%d(eff=%d)",
 						eye_index,
 						rc,
 						render_w,
@@ -386,7 +594,8 @@ namespace vr::eye_fsr3_upscaler::detail
 						display_w,
 						display_h,
 						create_desc.flags,
-						version_index);
+						version_index,
+						effective_ver_idx);
 					e.reset(api, vk, binding.device);
 					return false;
 				}
@@ -397,9 +606,10 @@ namespace vr::eye_fsr3_upscaler::detail
 				e.hist.display_h = display_h;
 				e.hist.color_format = color_format;
 				e.hist.hdr = hdr;
+				e.hist.jitter_active = jitter_active;
 				e.hist.version_index = version_index;
 				query_ffx_provider(api, e.ffx_ctx, provider_version);
-				log_fsr("VK context created: eye=%u provider=%s %ux%u->%ux%u hdr=%d flags=0x%x verIdx=%d",
+				log_fsr("VK context created: eye=%u provider=%s %ux%u->%ux%u hdr=%d jitter=%d flags=0x%x verIdx=%d(eff=%d)",
 					eye_index,
 					provider_version.c_str(),
 					render_w,
@@ -407,8 +617,10 @@ namespace vr::eye_fsr3_upscaler::detail
 					display_w,
 					display_h,
 					hdr ? 1 : 0,
+					jitter_active ? 1 : 0,
 					create_desc.flags,
-					version_index);
+					version_index,
+					effective_ver_idx);
 				return true;
 			}
 		};
@@ -453,6 +665,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			    display_height,
 			    uav_fmt,
 			    hdr,
+			    mv_in.jitter_active,
 			    version_index,
 			    stats.last_reason))
 		{
@@ -732,6 +945,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		(void)uav_fmt;
 		(void)hdr;
 		(void)sharpness;
+		(void)version_index;
 		(void)mv_in;
 		(void)stats;
 		out_upscaled = nullptr;
@@ -758,6 +972,52 @@ namespace vr::eye_fsr3_upscaler::detail
 #if H2V_OPENXR_HEADERS_AVAILABLE
 		const std::lock_guard lock(vk_mutex);
 		vk_backend.shutdown();
+		[[maybe_unused]] const bool cleared = g_vk_create_device_detour.clear();
+#endif
+	}
+}
+
+namespace vr::eye_fsr3_upscaler
+{
+	void prepare_dxvk_vulkan_ml_extensions() noexcept
+	{
+#if H2V_OPENXR_HEADERS_AVAILABLE
+		static std::once_flag once;
+		std::call_once(once, []() noexcept
+		{
+			HMODULE vulkan_mod = GetModuleHandleW(L"vulkan-1.dll");
+			if (!vulkan_mod)
+				vulkan_mod = LoadLibraryW(L"vulkan-1.dll");
+			if (!vulkan_mod)
+			{
+				detail::log_fsr("VK ML hook skipped: vulkan-1.dll not found");
+				return;
+			}
+
+			void* const create_dev_addr = reinterpret_cast<void*>(
+				GetProcAddress(vulkan_mod, "vkCreateDevice"));
+			detail::g_vk_enum_dev_ext = reinterpret_cast<PFN_vkEnumerateDeviceExtensionProperties>(
+				GetProcAddress(vulkan_mod, "vkEnumerateDeviceExtensionProperties"));
+			detail::g_vk_get_phys_features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+				GetProcAddress(vulkan_mod, "vkGetPhysicalDeviceFeatures2"));
+
+			if (!create_dev_addr || !detail::g_vk_enum_dev_ext || !detail::g_vk_get_phys_features2)
+			{
+				detail::log_fsr("VK ML hook skipped: missing Vulkan exports in vulkan-1.dll");
+				return;
+			}
+
+			try
+			{
+				detail::g_vk_create_device_detour.create(
+					create_dev_addr, reinterpret_cast<void*>(&detail::vk_create_device_hook));
+				detail::log_fsr("VK vkCreateDevice ML hook installed at %p", create_dev_addr);
+			}
+			catch (...)
+			{
+				detail::log_fsr("VK vkCreateDevice ML hook detour failed");
+			}
+		});
 #endif
 	}
 }
