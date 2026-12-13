@@ -73,6 +73,8 @@ namespace vr::eye_fsr3_upscaler
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_d11;
 			Microsoft::WRL::ComPtr<ID3D12Resource> mv_d12;
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> mv_d11;
+			Microsoft::WRL::ComPtr<ID3D12Resource> exposure_d12;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> exposure_d11;
 			Microsoft::WRL::ComPtr<ID3D12Resource> output_d12;
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> output_d11;
 
@@ -99,6 +101,8 @@ namespace vr::eye_fsr3_upscaler
 
 				output_d11.Reset();
 				output_d12.Reset();
+				exposure_d11.Reset();
+				exposure_d12.Reset();
 				mv_d11.Reset();
 				mv_d12.Reset();
 				depth_d11.Reset();
@@ -385,6 +389,14 @@ namespace vr::eye_fsr3_upscaler
 					    e.mv_d11) ||
 				    !create_shared_texture_pair(d12_device.Get(),
 					    d11_device5.Get(),
+					    1u,
+					    1u,
+					    DXGI_FORMAT_R32_FLOAT,
+					    D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+					    e.exposure_d12,
+					    e.exposure_d11) ||
+				    !create_shared_texture_pair(d12_device.Get(),
+					    d11_device5.Get(),
 					    display_w,
 					    display_h,
 					    color_format,
@@ -397,6 +409,9 @@ namespace vr::eye_fsr3_upscaler
 					e.reset(api, shared_fence_d12.Get());
 					return false;
 				}
+				const float exp_one = 1.0f;
+				d11_context4->UpdateSubresource(
+					e.exposure_d11.Get(), 0, nullptr, &exp_one, sizeof(float), sizeof(float));
 
 				ffxOverrideVersion override_desc{};
 				override_desc.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
@@ -530,6 +545,7 @@ namespace vr::eye_fsr3_upscaler
 			dispatch_desc.color = ffxApiGetResourceDX12(e.color_d12.Get(), FFX_API_RESOURCE_STATE_COMMON);
 			dispatch_desc.depth = ffxApiGetResourceDX12(e.depth_d12.Get(), FFX_API_RESOURCE_STATE_COMMON);
 			dispatch_desc.motionVectors = ffxApiGetResourceDX12(e.mv_d12.Get(), FFX_API_RESOURCE_STATE_COMMON);
+			dispatch_desc.exposure = ffxApiGetResourceDX12(e.exposure_d12.Get(), FFX_API_RESOURCE_STATE_COMMON);
 			dispatch_desc.output = ffxApiGetResourceDX12(
 				e.output_d12.Get(), FFX_API_RESOURCE_STATE_COMMON, FFX_API_RESOURCE_USAGE_UAV);
 

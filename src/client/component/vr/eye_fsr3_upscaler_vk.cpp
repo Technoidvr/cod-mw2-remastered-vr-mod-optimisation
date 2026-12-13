@@ -85,6 +85,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			VkFence fence{VK_NULL_HANDLE};
 			bool fence_submitted{};
 
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> exposure_d11;
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> output_d11;
 			ffxContext ffx_ctx{};
 			eye_history_tracker hist{};
@@ -106,6 +107,7 @@ namespace vr::eye_fsr3_upscaler::detail
 				ffx_ctx = nullptr;
 
 				output_d11.Reset();
+				exposure_d11.Reset();
 
 				if (dev != VK_NULL_HANDLE)
 				{
@@ -320,6 +322,24 @@ namespace vr::eye_fsr3_upscaler::detail
 					return false;
 				}
 
+				D3D11_TEXTURE2D_DESC exp_desc{};
+				exp_desc.Width = 1;
+				exp_desc.Height = 1;
+				exp_desc.MipLevels = 1;
+				exp_desc.ArraySize = 1;
+				exp_desc.Format = DXGI_FORMAT_R32_FLOAT;
+				exp_desc.SampleDesc.Count = 1;
+				exp_desc.Usage = D3D11_USAGE_DEFAULT;
+				exp_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				const float exp_one = 1.0f;
+				D3D11_SUBRESOURCE_DATA exp_init{&exp_one, sizeof(float), sizeof(float)};
+				if (FAILED(d11_dev->CreateTexture2D(&exp_desc, &exp_init, &e.exposure_d11)) || !e.exposure_d11)
+				{
+					reason_out.store("DXVK exposure texture allocation failed", std::memory_order_relaxed);
+					e.reset(api, vk, binding.device);
+					return false;
+				}
+
 				// Initialize DXVK's internal VkImage layout before GetVulkanImageInfo queries it.
 				Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> init_uav;
 				D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc{};
@@ -460,10 +480,11 @@ namespace vr::eye_fsr3_upscaler::detail
 				out.image != VK_NULL_HANDLE;
 		};
 
-		vk_surface_info color_vk{}, depth_vk{}, mv_vk{}, out_vk{};
+		vk_surface_info color_vk{}, depth_vk{}, mv_vk{}, exp_vk{}, out_vk{};
 		if (!query_surface(source, color_vk) ||
 		    !query_surface(mv_in.depth_r32, depth_vk) ||
 		    !query_surface(mv_in.motion_vectors, mv_vk) ||
+		    !query_surface(e.exposure_d11.Get(), exp_vk) ||
 		    !query_surface(e.output_d11.Get(), out_vk))
 		{
 			stats.failures.fetch_add(1, std::memory_order_relaxed);
@@ -478,6 +499,7 @@ namespace vr::eye_fsr3_upscaler::detail
 		const auto color_ffx_desc = ffxApiGetImageResourceDescriptionVK(color_vk.image, color_vk.info, 0);
 		const auto depth_ffx_desc = ffxApiGetImageResourceDescriptionVK(depth_vk.image, depth_vk.info, 0);
 		const auto mv_ffx_desc = ffxApiGetImageResourceDescriptionVK(mv_vk.image, mv_vk.info, 0);
+		const auto exp_ffx_desc = ffxApiGetImageResourceDescriptionVK(exp_vk.image, exp_vk.info, 0);
 		const auto out_ffx_desc = ffxApiGetImageResourceDescriptionVK(
 			out_vk.image, out_vk.info, FFX_API_RESOURCE_USAGE_UAV);
 
@@ -526,7 +548,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			return b;
 		};
 
-		const std::array<VkImageMemoryBarrier, 4> pre_barriers{
+		const std::array<VkImageMemoryBarrier, 5> pre_barriers{
 			make_barrier(color_vk.image,
 				color_vk.layout,
 				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -539,6 +561,11 @@ namespace vr::eye_fsr3_upscaler::detail
 				VK_ACCESS_SHADER_READ_BIT),
 			make_barrier(mv_vk.image,
 				mv_vk.layout,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+				VK_ACCESS_SHADER_READ_BIT),
+			make_barrier(exp_vk.image,
+				exp_vk.layout,
 				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
 				VK_ACCESS_SHADER_READ_BIT),
@@ -581,6 +608,8 @@ namespace vr::eye_fsr3_upscaler::detail
 			depth_vk.image, depth_ffx_desc, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 		dispatch_desc.motionVectors = ffxApiGetResourceVK(
 			mv_vk.image, mv_ffx_desc, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dispatch_desc.exposure = ffxApiGetResourceVK(
+			exp_vk.image, exp_ffx_desc, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 		dispatch_desc.output = ffxApiGetResourceVK(
 			out_vk.image, out_ffx_desc, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
 
@@ -591,7 +620,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			return l == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_GENERAL : l;
 		};
 
-		const std::array<VkImageMemoryBarrier, 4> post_barriers{
+		const std::array<VkImageMemoryBarrier, 5> post_barriers{
 			make_barrier(color_vk.image,
 				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				safe_restore(color_vk.layout),
@@ -605,6 +634,11 @@ namespace vr::eye_fsr3_upscaler::detail
 			make_barrier(mv_vk.image,
 				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				safe_restore(mv_vk.layout),
+				VK_ACCESS_SHADER_READ_BIT,
+				VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT),
+			make_barrier(exp_vk.image,
+				VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				safe_restore(exp_vk.layout),
 				VK_ACCESS_SHADER_READ_BIT,
 				VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT),
 			make_barrier(out_vk.image,

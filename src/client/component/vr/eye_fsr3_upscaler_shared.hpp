@@ -136,8 +136,7 @@ namespace vr::eye_fsr3_upscaler::detail
 	[[nodiscard]] inline std::uint32_t build_upscale_context_flags(const bool hdr) noexcept
 	{
 		std::uint32_t flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED |
-			FFX_UPSCALE_ENABLE_DEPTH_INFINITE |
-			FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
+			FFX_UPSCALE_ENABLE_DEPTH_INFINITE;
 		if (hdr)
 		{
 			flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
