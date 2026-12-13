@@ -140,8 +140,7 @@ namespace vr::eye_fsr3_upscaler::detail
 			FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
 		if (hdr)
 		{
-			flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE |
-				FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+			flags |= FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
 		}
 		else
 		{

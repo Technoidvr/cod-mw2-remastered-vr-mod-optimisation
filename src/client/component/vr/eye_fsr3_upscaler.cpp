@@ -387,7 +387,7 @@ namespace vr::eye_fsr3_upscaler
 					    d11_device5.Get(),
 					    display_w,
 					    display_h,
-					    color_format,
+					    hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : color_format,
 					    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
 						    D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
 					    e.output_d12,
