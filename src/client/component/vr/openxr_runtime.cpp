@@ -24,6 +24,7 @@
 #include "movie_presentation.hpp"
 #include "presentation_options.hpp"
 #include "render_tuning.hpp"
+#include "eye_fsr3_upscaler.hpp"
 #include "hidden_area_mask.hpp"
 
 #include <d3d11_4.h>
@@ -1939,16 +1940,26 @@ namespace vr::openxr
 			}
 			else
 			{
+				ID3D11Texture2D* effective_source = source;
+				bool fsr3_applied = false;
+				if (ID3D11Texture2D* upscaled = nullptr;
+				    eye_fsr3_upscaler::upscale_eye(index, graphics_, source, eye.width, eye.height, upscaled) &&
+				    upscaled)
+				{
+					effective_source = upscaled;
+					fsr3_applied = true;
+				}
+
 				const texture_blit::renderer::draw_request transfer{
 				    .graphics = graphics_,
-				    .source = source,
+				    .source = effective_source,
 				    .destination = eye.render_targets[eye.acquired_index].Get(),
 				    .width = eye.width,
 				    .height = eye.height,
 				    .source_encoding = texture_blit::encoding::linear,
 				    .dim = pause_dim_,
-				    .sharpness = render_tuning::sharpening.load(std::memory_order_relaxed),
-				    .fsr = render_tuning::fsr.load(std::memory_order_relaxed)};
+				    .sharpness = fsr3_applied ? 0.0f : render_tuning::sharpening.load(std::memory_order_relaxed),
+				    .fsr = fsr3_applied ? false : render_tuning::fsr.load(std::memory_order_relaxed)};
 				if (!blit_.draw(transfer, error))
 				{
 					result = XR_ERROR_RUNTIME_FAILURE;

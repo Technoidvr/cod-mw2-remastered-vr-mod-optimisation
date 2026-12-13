@@ -14,6 +14,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -36,6 +37,7 @@ cbuffer MvParams : register(b0)
 
 Texture2D<float> gDepth : register(t0);
 RWTexture2D<float2> gMotion : register(u0);
+RWTexture2D<float> gDepthOut : register(u1);
 
 [numthreads(8, 8, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -44,6 +46,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 		return;
 
 	float depth = gDepth.Load(int3(dtid.xy, 0));
+	gDepthOut[dtid.xy] = depth;
 	if (depth <= 1e-6f)
 	{
 		gMotion[dtid.xy] = float2(0.0f, 0.0f);
@@ -204,6 +207,8 @@ float4 ps(VsOut input) : SV_Target
 			Microsoft::WRL::ComPtr<ID3D11Texture2D> mv_texture;
 			Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> mv_uav;
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mv_srv;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> depth_r32_texture;
+			Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> depth_r32_uav;
 			std::uint32_t width{};
 			std::uint32_t height{};
 
@@ -221,6 +226,8 @@ float4 ps(VsOut input) : SV_Target
 
 			void reset() noexcept
 			{
+				depth_r32_uav.Reset();
+				depth_r32_texture.Reset();
 				mv_srv.Reset();
 				mv_uav.Reset();
 				mv_texture.Reset();
@@ -376,11 +383,14 @@ float4 ps(VsOut input) : SV_Target
 			{
 				auto& res = eyes[eye];
 				if (res.mv_texture && res.mv_uav && res.mv_srv &&
+				    res.depth_r32_texture && res.depth_r32_uav &&
 				    res.width == width && res.height == height)
 				{
 					return true;
 				}
 
+				res.depth_r32_uav.Reset();
+				res.depth_r32_texture.Reset();
 				res.mv_srv.Reset();
 				res.mv_uav.Reset();
 				res.mv_texture.Reset();
@@ -413,6 +423,20 @@ float4 ps(VsOut input) : SV_Target
 				if (FAILED(device->CreateShaderResourceView(res.mv_texture.Get(), &srv_desc, &res.mv_srv)))
 					return false;
 
+				D3D11_TEXTURE2D_DESC d32_desc = desc;
+				d32_desc.Format = DXGI_FORMAT_R32_FLOAT;
+				if (FAILED(device->CreateTexture2D(&d32_desc, nullptr, &res.depth_r32_texture)))
+					return false;
+
+				D3D11_UNORDERED_ACCESS_VIEW_DESC d32_uav_desc{};
+				d32_uav_desc.Format = DXGI_FORMAT_R32_FLOAT;
+				d32_uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				if (FAILED(device->CreateUnorderedAccessView(
+					    res.depth_r32_texture.Get(), &d32_uav_desc, &res.depth_r32_uav)))
+				{
+					return false;
+				}
+
 				res.width = width;
 				res.height = height;
 				return true;
@@ -428,6 +452,7 @@ float4 ps(VsOut input) : SV_Target
 		game::dvar_t* mv_debug_dvar{};
 
 		std::atomic_bool alive{false};
+		std::atomic_bool required_by_upscaler{false};
 		std::atomic_uint64_t dispatches{0};
 		std::atomic_uint64_t failures{0};
 		std::atomic_uint32_t last_width{0};
@@ -599,7 +624,8 @@ float4 ps(VsOut input) : SV_Target
 			if (!alive.load(std::memory_order_acquire) || event.eye > 1)
 				return;
 
-			const bool enabled = mv_enabled_dvar && mv_enabled_dvar->current.enabled;
+			const bool enabled = (mv_enabled_dvar && mv_enabled_dvar->current.enabled) ||
+				required_by_upscaler.load(std::memory_order_acquire);
 			if (!enabled)
 			{
 				last_reason.store("disabled (vr_motionVectors = 0)", std::memory_order_relaxed);
@@ -728,12 +754,15 @@ float4 ps(VsOut input) : SV_Target
 			Microsoft::WRL::ComPtr<ID3D11ComputeShader> prev_cs;
 			Microsoft::WRL::ComPtr<ID3D11Buffer> prev_cb;
 			Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> prev_srv;
-			Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> prev_uav;
+			std::array<Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView>, 2> prev_uavs{};
 			UINT prev_cs_instances = 0;
 			context->CSGetShader(&prev_cs, nullptr, &prev_cs_instances);
 			context->CSGetConstantBuffers(0, 1, &prev_cb);
 			context->CSGetShaderResources(0, 1, &prev_srv);
-			context->CSGetUnorderedAccessViews(0, 1, &prev_uav);
+			std::array<ID3D11UnorderedAccessView*, 2> prev_uav_ptrs{};
+			context->CSGetUnorderedAccessViews(0, 2, prev_uav_ptrs.data());
+			for (std::size_t i = 0; i < 2; ++i)
+				prev_uavs[i].Attach(prev_uav_ptrs[i]);
 
 			std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> prev_rtvs{};
 			Microsoft::WRL::ComPtr<ID3D11DepthStencilView> prev_dsv;
@@ -746,18 +775,20 @@ float4 ps(VsOut input) : SV_Target
 			}
 
 			auto* cb = pipeline.mv_cb.Get();
-			auto* uav = pipeline.eyes[event.eye].mv_uav.Get();
+			std::array<ID3D11UnorderedAccessView*, 2> uavs{
+				pipeline.eyes[event.eye].mv_uav.Get(),
+				pipeline.eyes[event.eye].depth_r32_uav.Get()};
 			context->CSSetShader(pipeline.mv_cs.Get(), nullptr, 0);
 			context->CSSetConstantBuffers(0, 1, &cb);
 			context->CSSetShaderResources(0, 1, &depth_srv);
-			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetUnorderedAccessViews(0, 2, uavs.data(), nullptr);
 
 			context->Dispatch((event.width + 7u) / 8u, (event.height + 7u) / 8u, 1u);
 
 			ID3D11ShaderResourceView* null_srv = nullptr;
-			ID3D11UnorderedAccessView* null_uav = nullptr;
+			std::array<ID3D11UnorderedAccessView*, 2> null_uavs{nullptr, nullptr};
 			context->CSSetShaderResources(0, 1, &null_srv);
-			context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
+			context->CSSetUnorderedAccessViews(0, 2, null_uavs.data(), nullptr);
 
 			if (!depth_copied)
 			{
@@ -776,13 +807,26 @@ float4 ps(VsOut input) : SV_Target
 				}
 			}
 
-			auto* restore_uav = prev_uav.Get();
+			std::array<ID3D11UnorderedAccessView*, 2> restore_uavs{
+				prev_uavs[0].Get(),
+				prev_uavs[1].Get()};
 			auto* restore_srv = prev_srv.Get();
 			auto* restore_cb = prev_cb.Get();
-			context->CSSetUnorderedAccessViews(0, 1, &restore_uav, nullptr);
+			context->CSSetUnorderedAccessViews(0, 2, restore_uavs.data(), nullptr);
 			context->CSSetShaderResources(0, 1, &restore_srv);
 			context->CSSetConstantBuffers(0, 1, &restore_cb);
 			context->CSSetShader(prev_cs.Get(), nullptr, 0);
+
+			float proj_y = 0.0f;
+			float reverse_z_scale = 0.0f;
+			std::memcpy(&proj_y, slot.bytes.data() + 0x40 + 5 * sizeof(float), sizeof(proj_y));
+			std::memcpy(&reverse_z_scale, slot.bytes.data() + 0x148, sizeof(reverse_z_scale));
+			const float fov_vertical_rad = (std::isfinite(proj_y) && std::abs(proj_y) > 0.05f)
+				? std::clamp(2.0f * std::atan(1.0f / std::abs(proj_y)), 0.3f, 2.8f)
+				: 1.5707963f;
+			const float near_plane_meters = (std::isfinite(reverse_z_scale) && reverse_z_scale > 0.0f)
+				? std::clamp(reverse_z_scale * 0.0254f, 0.005f, 1.0f)
+				: 0.0254f;
 
 			hist.vp = cur_vp;
 			hist.origin = cur_origin;
@@ -793,10 +837,13 @@ float4 ps(VsOut input) : SV_Target
 			auto& out_eye = published_inputs[event.eye];
 			out_eye.motion_vectors = pipeline.eyes[event.eye].mv_texture.Get();
 			out_eye.motion_vectors_srv = pipeline.eyes[event.eye].mv_srv.Get();
+			out_eye.depth_r32 = pipeline.eyes[event.eye].depth_r32_texture.Get();
 			out_eye.depth_srv = depth_srv;
 			out_eye.width = event.width;
 			out_eye.height = event.height;
 			out_eye.pair_id = event.pair_id;
+			out_eye.fov_vertical_rad = fov_vertical_rad;
+			out_eye.near_plane_meters = near_plane_meters;
 			out_eye.valid = true;
 
 			dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -817,6 +864,11 @@ float4 ps(VsOut input) : SV_Target
 				}
 			}
 		}
+	}
+
+	void set_required_by_upscaler(const bool required) noexcept
+	{
+		required_by_upscaler.store(required, std::memory_order_release);
 	}
 
 	bool get_eye_inputs(const std::uint32_t eye, eye_inputs& out) noexcept
