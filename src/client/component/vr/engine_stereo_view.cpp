@@ -29,7 +29,7 @@ namespace vr::engine_stereo_view
 		// native near plane outward. Shared by rendered eyes and visibility.
 		constexpr float maximum_vr_near_distance_units = 1.0f;
 		// Culling-only screen-right margin in tangent space; optical FOV stays exact.
-		constexpr float right_culling_tangent_margin = 0.1f;
+		constexpr float right_culling_tangent_margin = 0.35f;
 		static_assert(origin_offset == h2_view_origin_offset);
 		static_assert(h2_relative_eye_offset_offset + origin_size <=
 			h2_scene_record_size);

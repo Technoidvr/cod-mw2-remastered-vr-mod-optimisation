@@ -851,7 +851,7 @@ namespace
 		vr::tests::require(std::abs(culling_union.near_distance_units - 1.0f) < 0.0001f &&
 			std::abs(culling_union.horizontal_origin_expansion - 3.15f) < 0.0001f &&
 			std::abs(culling_union.tan_left + 4.526f) < 0.0001f &&
-			std::abs(culling_union.tan_right - 4.626f) < 0.0001f &&
+			std::abs(culling_union.tan_right - 4.876f) < 0.0001f &&
 			std::abs(culling_union.tan_down + 1.428f) < 0.0001f &&
 			std::abs(culling_union.tan_up - 0.966f) < 0.0001f &&
 			std::abs(read_float(culling_union.bytes, 0x100) - 10.0f) < 0.0001f &&
@@ -951,7 +951,7 @@ namespace
 			"scripted 0.01 near plane cannot reject stereo publication or use inconsistent render/culling clipping");
 		write_float(0x148,100.f);write_float(0x144,.04f);
 		vr::tests::require(vr::engine_stereo_view::derive_culling_union(natural.data(),configs,culling_union,16.f/9) &&
-			culling_union.near_distance_units==100 && culling_union.tan_right<.25f && culling_union.tan_left>-.15f,
+			culling_union.near_distance_units==100 && culling_union.tan_right<.50f && culling_union.tan_left>-.15f,
 			"fully covered story scope collects only the native optical scene rather than invisible wide-angle static models");
 		for (const float invalid : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
 			std::numeric_limits<float>::quiet_NaN()})
